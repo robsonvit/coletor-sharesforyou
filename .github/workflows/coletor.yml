@@ -1,0 +1,71 @@
+name: Coletor de Links SharesForYou (1 em 1h)
+
+on:
+  schedule:
+    # Roda de 1 em 1 hora (minuto 05 evita fila congestionada do minuto 00 no GitHub)
+    - cron: "5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: coletor-sharesforyou-main
+  cancel-in-progress: false
+
+jobs:
+  coletar-links:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Configurar Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Instalar dependências e Chromium
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Executar coletor nas 2 contas
+        env:
+          ACC1_LABEL: robsonvitapm67
+          ACC1_EMAIL: ${{ secrets.ACC1_EMAIL }}
+          ACC1_PASSWORD: ${{ secrets.ACC1_PASSWORD }}
+          ACC2_LABEL: agenciaaguiacontact
+          ACC2_EMAIL: ${{ secrets.ACC2_EMAIL }}
+          ACC2_PASSWORD: ${{ secrets.ACC2_PASSWORD }}
+        run: python coletor.py
+
+      - name: Publicar arquivos .txt como Artifact da Run
+        uses: actions/upload-artifact@v4
+        with:
+          name: links-sharesforyou
+          path: |
+            links_robsonvitapm67.txt
+            links_agenciaaguiacontact.txt
+            RELATORIO_PREMIUM.md
+          retention-days: 7
+
+      - name: Salvar listas atualizadas e radar Premium no repositório
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add links_robsonvitapm67.txt links_agenciaaguiacontact.txt RELATORIO_PREMIUM.md state/
+          if git diff --staged --quiet; then
+            echo "Nenhuma alteração para commitar."
+          else
+            DATA_BRT=$(TZ="America/Sao_Paulo" date +"%d/%m/%Y %H:%M")
+            git commit -m "chore(links): atualizar listas e radar premium (${DATA_BRT} BRT)"
+            git pull --rebase origin main
+            git push origin main
+          fi

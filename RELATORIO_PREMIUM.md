@@ -1,0 +1,10 @@
+# 💎 Radar de Horário das Notícias Premium — SharesForYou
+
+- **Última verificação (Brasília - BRT):** `25/12/2026 11:16`
+- **Status atual:** 🌙 DESATIVADO (1ª leitura)
+- ⏳ **Aguardando próxima virada `0 -> Premium`:** O coletor roda de 1 em 1 hora e vai gravar aqui o horário exato (horário de Brasília) assim que as notícias Premium acenderem.
+
+## 🕒 Log Hora a Hora (Últimas Execuções)
+| Data/Hora (BRT) | Qtd Premium | Status / Evento | Títulos Premium |
+|---|---|---|---|
+| `25/12/2026 11:16` | **0** | 🌙 DESATIVADO (1ª leitura) | — |

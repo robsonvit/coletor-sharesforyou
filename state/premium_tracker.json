@@ -1,0 +1,13 @@
+{
+  "last_premium_count": 0,
+  "activation_events": [],
+  "deactivation_events": [],
+  "runs": [
+    {
+      "ts_brt": "25/12/2026 11:16",
+      "premium_count": 0,
+      "event": "🌙 DESATIVADO (1ª leitura)",
+      "titles": []
+    }
+  ]
+}

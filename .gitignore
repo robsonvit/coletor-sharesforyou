@@ -1,0 +1,14 @@
+# Credenciais e ambiente local (NUNCA commitar!)
+.env
+.env.*
+*.local
+
+# Cache Python / Playwright
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+debug_screenshots/
+
+# Memória interna do agente local
+.agents/
