@@ -525,24 +525,32 @@ def send_results_to_telegram(results: List[Dict[str, Any]], event_label: str) ->
 
 
 def main() -> int:
-    accounts = [
-        {
-            "label": os.getenv("ACC1_LABEL", "robsonvitapm67").strip(),
-            "email": os.getenv("ACC1_EMAIL", "").strip(),
-            "password": os.getenv("ACC1_PASSWORD", "").strip(),
-        },
-        {
-            "label": os.getenv("ACC2_LABEL", "agenciaaguiacontact").strip(),
-            "email": os.getenv("ACC2_EMAIL", "").strip(),
-            "password": os.getenv("ACC2_PASSWORD", "").strip(),
-        },
-    ]
+    default_labels = {
+        1: "robsonvitapm67",
+        2: "agenciaaguiacontact",
+        3: "graziellesales2020",
+    }
+    accounts: List[Dict[str, str]] = []
+    for idx in range(1, 11):
+        email = os.getenv(f"ACC{idx}_EMAIL", "").strip()
+        password = os.getenv(f"ACC{idx}_PASSWORD", "").strip()
+        if not email and not password:
+            continue
+        fallback_label = default_labels.get(idx) or (email.split("@")[0] if "@" in email else f"conta{idx}")
+        label = os.getenv(f"ACC{idx}_LABEL", fallback_label).strip()
+        accounts.append({"label": label, "email": email, "password": password})
+
+    if not accounts:
+        print(
+            "ERRO: Nenhuma conta configurada nas variaveis ACC1_EMAIL/ACC1_PASSWORD... Configure os GitHub Secrets.",
+            file=sys.stderr,
+        )
+        return 1
 
     missing = [a["label"] for a in accounts if not a["email"] or not a["password"]]
     if missing:
         print(
-            f"ERRO: Credenciais ausentes nas variaveis de ambiente para: {', '.join(missing)}. "
-            "Configure ACC1_EMAIL, ACC1_PASSWORD, ACC2_EMAIL e ACC2_PASSWORD nos GitHub Secrets.",
+            f"ERRO: Credenciais incompletas nas variaveis de ambiente para: {', '.join(missing)}.",
             file=sys.stderr,
         )
         return 1

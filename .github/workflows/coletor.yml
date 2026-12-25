@@ -36,7 +36,7 @@ jobs:
           pip install -r requirements.txt
           python -m playwright install --with-deps chromium
 
-      - name: Executar coletor nas 2 contas
+      - name: Executar coletor nas 3 contas
         env:
           ACC1_LABEL: robsonvitapm67
           ACC1_EMAIL: ${{ secrets.ACC1_EMAIL }}
@@ -44,6 +44,9 @@ jobs:
           ACC2_LABEL: agenciaaguiacontact
           ACC2_EMAIL: ${{ secrets.ACC2_EMAIL }}
           ACC2_PASSWORD: ${{ secrets.ACC2_PASSWORD }}
+          ACC3_LABEL: graziellesales2020
+          ACC3_EMAIL: ${{ secrets.ACC3_EMAIL }}
+          ACC3_PASSWORD: ${{ secrets.ACC3_PASSWORD }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_TOPIC_ID: ${{ secrets.TELEGRAM_TOPIC_ID }}
@@ -54,8 +57,7 @@ jobs:
         with:
           name: links-sharesforyou
           path: |
-            links_robsonvitapm67.txt
-            links_agenciaaguiacontact.txt
+            links_*.txt
             RELATORIO_PREMIUM.md
           retention-days: 7
 
@@ -63,7 +65,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add links_robsonvitapm67.txt links_agenciaaguiacontact.txt RELATORIO_PREMIUM.md state/
+          git add links_*.txt RELATORIO_PREMIUM.md state/
           if git diff --staged --quiet; then
             echo "Nenhuma alteração para commitar."
           else

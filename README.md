@@ -4,6 +4,7 @@ Automação que roda de **1 em 1 hora** via **GitHub Actions** para coletar 10 l
 
 - **`links_robsonvitapm67.txt`** → 10 links exclusivos da conta `robsonvitapm67` (separados por 1 linha em branco, apenas links puros).
 - **`links_agenciaaguiacontact.txt`** → 10 links exclusivos da conta `agenciaaguiacontact` (separados por 1 linha em branco, apenas links puros).
+- **`links_graziellesales2020.txt`** → 10 links exclusivos da conta `graziellesales2020` (separados por 1 linha em branco, apenas links puros).
 - **`RELATORIO_PREMIUM.md`** → Radar automático hora a hora (horário de Brasília) que detecta o momento exato em que as notícias **Premium** reativam após o reset da meia-noite.
 
 ## ⚙️ Regras de Coleta
