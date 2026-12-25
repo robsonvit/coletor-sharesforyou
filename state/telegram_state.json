@@ -4,7 +4,7 @@
     "message_id": 270,
     "pinned": true,
     "finalized": false,
-    "updated_at_brt": "2026-12-25 19:55:16",
+    "updated_at_brt": "2026-12-25 20:00:39",
     "last_snapshot": [
       {
         "date": "2026-12-25",
@@ -12,15 +12,15 @@
         "nickname": "🔱 RVS 🔱",
         "currency_symbol": "R$",
         "currency_rate": 5.6485,
-        "online": 129,
-        "revenue_brl": 198.48,
-        "visitors": 28990,
-        "left": 13018,
-        "valid": 15972,
-        "paid_clicks": 15972,
-        "accept_pct_num": 55.09,
+        "online": 121,
+        "revenue_brl": 199.14,
+        "visitors": 29042,
+        "left": 13017,
+        "valid": 16025,
+        "paid_clicks": 16025,
+        "accept_pct_num": 55.18,
         "paid_of_valid_pct": 100,
-        "month_brl": 1035.59,
+        "month_brl": 1036.25,
         "balance_brl": 0.0
       },
       {
@@ -29,7 +29,7 @@
         "nickname": "👇 debaixomemamou 👇",
         "currency_symbol": "R$",
         "currency_rate": 5.6485,
-        "online": 64,
+        "online": 7,
         "revenue_brl": 153.35,
         "visitors": 40845,
         "left": 28505,
@@ -46,7 +46,7 @@
         "nickname": "Papaleguas",
         "currency_symbol": "R$",
         "currency_rate": 5.6485,
-        "online": 25,
+        "online": 3,
         "revenue_brl": 22.68,
         "visitors": 5324,
         "left": 3499,
@@ -63,19 +63,19 @@
     "robsonvitapm67": {
       "doc_message_id": 272,
       "text_message_id": 273,
-      "updated_at_brt": "2026-12-25 19:35:59"
+      "updated_at_brt": "2026-12-25 20:00:39"
     },
     "agenciaaguiacontact": {
       "doc_message_id": 274,
       "text_message_id": 275,
-      "updated_at_brt": "2026-12-25 19:35:59"
+      "updated_at_brt": "2026-12-25 20:00:39"
     },
     "graziellesales2020": {
       "doc_message_id": 276,
       "text_message_id": 277,
-      "updated_at_brt": "2026-12-25 19:35:59"
+      "updated_at_brt": "2026-12-25 20:00:39"
     }
   },
-  "last_links_hour_brt": "2026-12-25 19",
-  "last_links_updated_at_brt": "2026-12-25 19:35:59"
+  "last_links_hour_brt": "2026-12-25 20",
+  "last_links_updated_at_brt": "2026-12-25 20:00:39"
 }
