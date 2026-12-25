@@ -30,6 +30,8 @@ STATE_DIR = ROOT_DIR / "state"
 TELEGRAM_STATE_PATH = STATE_DIR / "telegram_state.json"
 DAILY_HISTORY_PATH = STATE_DIR / "daily_reports_history.json"
 
+ACCOUNT_ICONS = ["🟦", "🟧", "🟩", "🟪", "🟨", "🟥", "🟫", "⬛", "⬜", "🔷"]
+
 ACCOUNT_BADGES = [
     "🟦 CONTA 1",
     "🟧 CONTA 2",
@@ -957,7 +959,6 @@ def build_report_html(
     total_rev = round(sum(float(a.get("revenue_brl") or 0.0) for a in accounts_stats), 2)
     total_paid = sum(int(a.get("paid_clicks") or 0) for a in accounts_stats)
     total_visitors = sum(int(a.get("visitors") or 0) for a in accounts_stats)
-    total_left = sum(int(a.get("left") or 0) for a in accounts_stats)
     total_online = sum(int(a.get("online") or 0) for a in accounts_stats)
     total_month = round(sum(float(a.get("month_brl") or 0.0) for a in accounts_stats), 2)
     total_balance = round(sum(float(a.get("balance_brl") or 0.0) for a in accounts_stats), 2)
@@ -967,16 +968,15 @@ def build_report_html(
     if is_final:
         lines.extend(
             [
-                f"🏁🏆 <b>RELATÓRIO FINAL DO DIA — {date_br}</b> 🏆🏁",
-                f"🔒 <b>Ciclo Fechado:</b> <code>00:00 às 23:59 BRT</code> <i>(100% consolidado sem perda)</i>",
+                f"🏁 <b>FECHAMENTO DO DIA — {date_br}</b>",
                 "",
                 "<blockquote>"
-                f"💰 <b>TOTAL DAS CONTAS ({date_br})</b>\n"
-                f"💵 <b>Total Faturado:</b> <code>{fmt_brl(total_rev, symbol)}</code>\n"
-                f"🎯 <b>Cliques Aceitos:</b> <code>{fmt_pct(total_paid, total_visitors)}</code> "
-                f"<i>({fmt_int(total_paid)} de {fmt_int(total_visitors)} visitas)</i>\n"
-                f"❌ <b>Não Contaram:</b> <code>{fmt_int(total_left)}</code>\n"
-                f"🏦 <b>Saldo Somado:</b> <code>{fmt_brl(total_balance, symbol)}</code>"
+                "🏆 <b>TOTAL FECHADO (00:00–23:59)</b>\n"
+                f"💵 <b><code>{fmt_brl(total_rev, symbol)}</code></b>\n\n"
+                f"🎯 <b>{fmt_pct(total_paid, total_visitors)}</b> aceitos "
+                f"<i>({fmt_int(total_paid)} / {fmt_int(total_visitors)})</i>\n"
+                f"🏦 Disponível: <code>{fmt_brl(total_balance, symbol)}</code>   •   "
+                f"📅 Mês: <code>{fmt_brl(total_month, symbol)}</code>"
                 "</blockquote>",
                 "",
             ]
@@ -984,60 +984,44 @@ def build_report_html(
     else:
         lines.extend(
             [
-                "🚨🔥 <b>PLACAR AO VIVO — SHARESFORYOU</b> 🔥🚨",
-                f"📅 <b>Hoje:</b> <code>{date_br}</code>   •   🕒 <b>Atualizado:</b> <code>{updated_time_brt} BRT</code>",
-                "📌 <i>Fixado até meia-noite • Saldo de 5 em 5 min • Links de 1 em 1h</i>",
+                f"💰 <b>SALDO AO VIVO</b>   •   <code>{updated_time_brt} BRT</code>",
                 "",
                 "<blockquote>"
-                "💰 <b>TOTAL DAS CONTAS (HOJE)</b>\n"
-                f"💵 <b>Faturamento Ao Vivo:</b> <code>{fmt_brl(total_rev, symbol)}</code>\n"
-                f"🎯 <b>Cliques Aceitos:</b> <code>{fmt_pct(total_paid, total_visitors)}</code> "
-                f"<i>({fmt_int(total_paid)} de {fmt_int(total_visitors)} visitas)</i>\n"
-                f"🟢 <b>Lendo Agora:</b> <code>{fmt_int(total_online)} pessoas ao vivo</code>\n"
-                f"📅 <b>Mês:</b> <code>{fmt_brl(total_month, symbol)}</code>   |   🏦 <b>Saldo:</b> <code>{fmt_brl(total_balance, symbol)}</code>"
+                "💵 <b>TOTAL HOJE</b>\n"
+                f"🔥 <b><code>{fmt_brl(total_rev, symbol)}</code></b>\n\n"
+                f"🟢 <b>{fmt_int(total_online)}</b> ao vivo   •   "
+                f"🎯 <b>{fmt_pct(total_paid, total_visitors)}</b> aceitos\n"
+                f"🏦 Disponível: <code>{fmt_brl(total_balance, symbol)}</code>   •   "
+                f"📅 Mês: <code>{fmt_brl(total_month, symbol)}</code>"
                 "</blockquote>",
                 "",
             ]
         )
 
     for idx, acc in enumerate(accounts_stats):
-        badge = ACCOUNT_BADGES[idx % len(ACCOUNT_BADGES)]
+        icon = ACCOUNT_ICONS[idx % len(ACCOUNT_ICONS)]
         label_esc = html.escape(str(acc.get("label") or f"conta{idx+1}"))
         acc_sym = str(acc.get("currency_symbol") or symbol)
         rev_str = fmt_brl(float(acc.get("revenue_brl") or 0.0), acc_sym)
-        bal_str = fmt_brl(float(acc.get("balance_brl") or 0.0), acc_sym)
-        month_str = fmt_brl(float(acc.get("month_brl") or 0.0), acc_sym)
         paid = int(acc.get("paid_clicks") or 0)
         visitors = int(acc.get("visitors") or 0)
-        left = int(acc.get("left") or 0)
         online = int(acc.get("online") or 0)
-        paid_valid_pct = int(acc.get("paid_of_valid_pct") or 100)
         acc_pct_str = fmt_pct(paid, visitors)
 
-        lines.append(f"<b>{badge} — {label_esc}</b>")
+        lines.append(f"{icon} <b>{label_esc}</b>  —  <b><code>{rev_str}</code></b>")
         if is_final:
-            lines.append(f"├ 💰 <b>Fechamento Hoje:</b> <code>{rev_str}</code>")
+            lines.append(f"<i>🎯 {acc_pct_str}  •  {fmt_int(paid)} pagos / {fmt_int(visitors)} visitas</i>")
         else:
-            lines.append(f"├ 💰 <b>Hoje:</b> <code>{rev_str}</code>   <i>(🟢 {fmt_int(online)} ao vivo)</i>")
-        lines.append(f"├ 🏦 <b>Saldo:</b> <code>{bal_str}</code>   •   📅 <b>Mês:</b> <code>{month_str}</code>")
-        lines.append(
-            f"├ 🎯 <b>Cliques Aceitos:</b> <code>{acc_pct_str}</code> das visitas "
-            f"<i>({paid_valid_pct}% dos válidos)</i>"
-        )
-        lines.append(
-            f"└ 📊 <code>{fmt_int(paid)}</code> pagos  •  "
-            f"<code>{fmt_int(visitors)}</code> visitas  •  "
-            f"❌ <code>{fmt_int(left)}</code> recusados"
-        )
+            lines.append(
+                f"<i>🟢 {fmt_int(online)} ao vivo  •  🎯 {acc_pct_str} ({fmt_int(paid)}/{fmt_int(visitors)})</i>"
+            )
         lines.append("")
 
     event_esc = html.escape(event_label)
-    lines.append("━━━━━━━━━━━━━━━━━━━━━━")
     if is_final:
-        lines.append(f"✅ <b>Dia {date_br} encerrado e desafixado! Novo relatório diário iniciado 👇</b>")
+        lines.append(f"✅ <i>Dia {date_br} encerrado e desafixado • Novo placar iniciado 👇</i>")
     else:
-        lines.append(f"📡 <b>Radar Premium:</b> {event_esc}")
-        lines.append("⏳ <i>Relatório Final consolidado automaticamente à meia-noite (00:00)</i>")
+        lines.append(f"📡 <i>{date_br[:5]} • Saldo 5/5m • Links 1/1h • {event_esc}</i>")
 
     return "\n".join(lines)
 

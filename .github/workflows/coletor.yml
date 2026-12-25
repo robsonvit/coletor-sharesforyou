@@ -2,13 +2,12 @@ name: Coletor SharesForYou (Saldo 5/5m + Links 1/1h)
 
 on:
   schedule:
-    # Analisa o saldo de 5 em 5 minutos (24h/dia, incluindo 23:55 e 00:05 BRT).
-    # Os links continuam sendo coletados apenas 1 vez por hora fechada (modo auto).
-    - cron: "*/5 * * * *"
+    # Watchdog de segurança a cada 1h caso o loop contínuo seja interrompido
+    - cron: "0 * * * *"
   workflow_dispatch:
     inputs:
       modo:
-        description: "Modo (auto = saldo 5/5m + links 1/1h | saldo = só saldo | completo = saldo + links)"
+        description: "Modo inicial (auto = saldo 5/5m + links 1/1h | saldo | completo)"
         required: false
         default: "auto"
         type: choice
@@ -16,6 +15,11 @@ on:
           - auto
           - saldo
           - completo
+      ciclos:
+        description: "Ciclos de 5 min nesta execução (12 = ~1h contínua | 1 = avulso)"
+        required: false
+        default: "12"
+        type: string
 
 permissions:
   contents: write
@@ -27,7 +31,7 @@ concurrency:
 jobs:
   coletar-links:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 75
 
     steps:
       - name: Checkout do repositório
@@ -41,18 +45,16 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Instalar dependências e Chromium
+      - name: Instalar dependências e Chromium (1x por hora)
         run: |
           pip install -r requirements.txt
           python -m playwright install --with-deps chromium
 
-      - name: Sincronizar estado mais recente do repositório
-        run: git pull --rebase origin main
-
-      - name: Analisar saldo (5/5m) e coletar links (1/1h)
-        id: coletor
+      - name: Loop 5 em 5 min (Saldo) + 1 em 1h (Links)
+        id: loop
         env:
           COLLECT_MODE: ${{ inputs.modo || 'auto' }}
+          CICLOS: ${{ inputs.ciclos || '12' }}
           ACC1_LABEL: robsonvitapm67
           ACC1_EMAIL: ${{ secrets.ACC1_EMAIL }}
           ACC1_PASSWORD: ${{ secrets.ACC1_PASSWORD }}
@@ -65,10 +67,65 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_TOPIC_ID: ${{ secrets.TELEGRAM_TOPIC_ID }}
-        run: python coletor.py
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Publicar arquivos .txt como Artifact (apenas quando links atualizam 1/1h)
-        if: steps.coletor.outputs.links_updated == 'true'
+          ANY_LINKS_UPDATED="false"
+          for ((i=1; i<=CICLOS; i++)); do
+            NOW_BRT=$(TZ="America/Sao_Paulo" date +"%d/%m/%Y %H:%M:%S")
+            echo "================================================================"
+            echo "▶ CICLO ${i}/${CICLOS} — ${NOW_BRT} BRT"
+            echo "================================================================"
+
+            git pull --rebase origin main || true
+
+            if [ "$i" -gt 1 ]; then
+              export COLLECT_MODE="auto"
+            fi
+
+            CYCLE_OUT=$(mktemp)
+            if GITHUB_OUTPUT="$CYCLE_OUT" python coletor.py; then
+              LINKS_UP=$(grep '^links_updated=' "$CYCLE_OUT" | tail -n1 | cut -d= -f2 || echo "false")
+              RUN_MODE=$(grep '^run_mode=' "$CYCLE_OUT" | tail -n1 | cut -d= -f2 || echo "saldo")
+              if [ "$LINKS_UP" = "true" ]; then
+                ANY_LINKS_UPDATED="true"
+              fi
+
+              git add links_*.txt RELATORIO_PREMIUM.md state/
+              if ! git diff --staged --quiet; then
+                DATA_BRT=$(TZ="America/Sao_Paulo" date +"%d/%m/%Y %H:%M")
+                if [ "$RUN_MODE" = "completo" ]; then
+                  MSG="chore(links+saldo): atualizar placar e links (${DATA_BRT} BRT)"
+                else
+                  MSG="chore(saldo): atualizar saldo 5m (${DATA_BRT} BRT)"
+                fi
+                git commit -m "$MSG"
+                git pull --rebase origin main
+                git push origin main
+              fi
+            else
+              echo "⚠️ Falha pontual no ciclo ${i}/${CICLOS}; tentando novamente em 5 min."
+            fi
+            rm -f "$CYCLE_OUT"
+
+            if [ "$i" -lt "$CICLOS" ]; then
+              # Alinha no próximo múltiplo exato de 5 minutos (:00, :05, :10, :15...)
+              EPOCH_NOW=$(date +%s)
+              SLEEP_SEC=$(( 300 - (EPOCH_NOW % 300) ))
+              if [ "$SLEEP_SEC" -lt 30 ]; then
+                SLEEP_SEC=$(( SLEEP_SEC + 300 ))
+              fi
+              NEXT_BRT=$(TZ="America/Sao_Paulo" date -d "@$((EPOCH_NOW + SLEEP_SEC))" +"%H:%M:%S")
+              echo "⏳ Aguardando ${SLEEP_SEC}s até o próximo ciclo cravado às ${NEXT_BRT} BRT..."
+              sleep "$SLEEP_SEC"
+            fi
+          done
+
+          echo "links_updated=${ANY_LINKS_UPDATED}" >> "$GITHUB_OUTPUT"
+
+      - name: Publicar arquivos .txt como Artifact (quando links atualizam)
+        if: steps.loop.outputs.links_updated == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: links-sharesforyou
@@ -77,22 +134,33 @@ jobs:
             RELATORIO_PREMIUM.md
           retention-days: 7
 
-      - name: Salvar placar, listas e estado no repositório
+      - name: Auto-reagendar próximo bloco contínuo 24/7
+        if: ${{ !cancelled() }}
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+          CICLOS: ${{ inputs.ciclos || '12' }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add links_*.txt RELATORIO_PREMIUM.md state/
-          if git diff --staged --quiet; then
-            echo "Nenhuma alteração para commitar."
-          else
-            DATA_BRT=$(TZ="America/Sao_Paulo" date +"%d/%m/%Y %H:%M")
-            MODO="${{ steps.coletor.outputs.run_mode || 'saldo' }}"
-            if [ "$MODO" = "completo" ]; then
-              MSG="chore(links+saldo): atualizar placar, listas da hora e estado (${DATA_BRT} BRT)"
-            else
-              MSG="chore(saldo): atualizar placar ao vivo 5m (${DATA_BRT} BRT)"
-            fi
-            git commit -m "$MSG"
-            git pull --rebase origin main
-            git push origin main
+          if [ "$CICLOS" = "1" ]; then
+            echo "Execução avulsa (ciclos=1) — sem auto-reagendamento."
+            exit 0
           fi
+          if [ -z "$GH_PAT" ]; then
+            echo "⚠️ Secret GH_PAT não configurado; aguardando próximo cron."
+            exit 0
+          fi
+
+          # Aguarda até ~35s antes da próxima marca de 5 min para o novo runner acordar na hora certa
+          EPOCH_NOW=$(date +%s)
+          SLEEP_SEC=$(( 300 - (EPOCH_NOW % 300) - 35 ))
+          if [ "$SLEEP_SEC" -gt 10 ]; then
+            echo "⏳ Aguardando ${SLEEP_SEC}s para disparar o próximo bloco contínuo..."
+            sleep "$SLEEP_SEC"
+          fi
+
+          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
+            -H "Authorization: Bearer ${GH_PAT}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/coletor.yml/dispatches" \
+            -d '{"ref":"main","inputs":{"modo":"auto","ciclos":"12"}}')
+          echo "🚀 Próximo bloco contínuo (12 ciclos x 5 min) disparado! HTTP ${HTTP_CODE}"
