@@ -1,3 +1,4 @@
+import html
 import json
 import os
 import random
@@ -397,7 +398,7 @@ def telegram_send_document(
     file_path: Path,
     caption: str,
     topic_id: Optional[str] = None,
-) -> None:
+) -> Optional[int]:
     boundary = f"----WebKitFormBoundary{uuid.uuid4().hex}"
     body_parts: List[bytes] = []
 
@@ -413,6 +414,7 @@ def telegram_send_document(
     add_field("chat_id", chat_id)
     if topic_id:
         add_field("message_thread_id", str(topic_id))
+    add_field("parse_mode", "HTML")
     add_field("caption", caption)
 
     file_bytes = file_path.read_bytes()
@@ -439,6 +441,38 @@ def telegram_send_document(
         res = json.loads(resp.read().decode("utf-8"))
         if not res.get("ok"):
             raise RuntimeError(f"Telegram recusou envio de {file_path.name}: {res}")
+        return res.get("result", {}).get("message_id")
+
+
+def telegram_send_copyable_text(
+    bot_token: str,
+    chat_id: str,
+    html_text: str,
+    topic_id: Optional[str] = None,
+    reply_to_message_id: Optional[int] = None,
+) -> None:
+    payload: Dict[str, Any] = {
+        "chat_id": chat_id,
+        "text": html_text,
+        "parse_mode": "HTML",
+        "link_preview_options": {"is_disabled": True},
+    }
+    if topic_id:
+        payload["message_thread_id"] = int(topic_id)
+    if reply_to_message_id:
+        payload["reply_parameters"] = {"message_id": int(reply_to_message_id)}
+
+    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        res = json.loads(resp.read().decode("utf-8"))
+        if not res.get("ok"):
+            raise RuntimeError(f"Telegram recusou sendMessage: {res}")
 
 
 def send_results_to_telegram(results: List[Dict[str, Any]], event_label: str) -> None:
@@ -450,23 +484,44 @@ def send_results_to_telegram(results: List[Dict[str, Any]], event_label: str) ->
         print("[Telegram] TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID nao configurados — pulando envio Telegram.")
         return
 
-    ts = now_brt().strftime("%d/%m %H:%M")
-    for res in results:
+    ts = now_brt().strftime("%d/%m às %H:%M")
+    badges = ["🟦 CONTA 1", "🟧 CONTA 2", "🟩 CONTA 3"]
+
+    for idx, res in enumerate(results):
         file_path: Path = res["output_file"]
+        raw_links = file_path.read_text(encoding="utf-8").strip()
+        badge = badges[idx % len(badges)]
+        email_esc = html.escape(res["email"])
+        event_esc = html.escape(event_label)
+
         caption = (
-            f"👤 Conta: {res['email']}\n"
-            f"💎 Premium no topo: {res['premium_picked']} | 🎲 Normais: {res['normal_picked']}\n"
-            f"📡 Radar Premium: {event_label}\n"
-            f"🕒 {ts} BRT"
+            f"<b>{badge} — {email_esc}</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"💎 <b>Premium:</b> {res['premium_picked']}   |   🎲 <b>Normais:</b> {res['normal_picked']}\n"
+            f"📡 <b>Radar:</b> {event_esc}\n"
+            f"🕒 <b>Horário:</b> {ts} BRT"
         )
-        telegram_send_document(
+        doc_msg_id = telegram_send_document(
             bot_token=bot_token,
             chat_id=chat_id,
             file_path=file_path,
             caption=caption,
             topic_id=topic_id,
         )
-        print(f"[Telegram] Enviado {file_path.name} para chat {chat_id} (topico={topic_id})!")
+
+        # Caixa <pre> no Telegram habilita botao nativo de COPIAR EM 1 CLIQUE apenas os links puros!
+        copy_html = (
+            f"<b>{badge} ({email_esc})</b> — 👇 <i>Clique no ícone de copiar do quadro:</i>\n"
+            f"<pre>{html.escape(raw_links)}</pre>"
+        )
+        telegram_send_copyable_text(
+            bot_token=bot_token,
+            chat_id=chat_id,
+            html_text=copy_html,
+            topic_id=topic_id,
+            reply_to_message_id=doc_msg_id,
+        )
+        print(f"[Telegram] Enviado {file_path.name} + bloco 1-clique para chat {chat_id} (topico={topic_id})!")
 
 
 def main() -> int:
