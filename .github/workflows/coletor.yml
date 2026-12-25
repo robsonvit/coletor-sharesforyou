@@ -44,6 +44,9 @@ jobs:
           ACC2_LABEL: agenciaaguiacontact
           ACC2_EMAIL: ${{ secrets.ACC2_EMAIL }}
           ACC2_PASSWORD: ${{ secrets.ACC2_PASSWORD }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_TOPIC_ID: ${{ secrets.TELEGRAM_TOPIC_ID }}
         run: python coletor.py
 
       - name: Publicar arquivos .txt como Artifact da Run

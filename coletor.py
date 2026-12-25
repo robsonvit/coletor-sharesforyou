@@ -3,9 +3,11 @@ import os
 import random
 import sys
 import urllib.parse
+import urllib.request
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from playwright.sync_api import Browser, BrowserContext, Page, sync_playwright
 
@@ -103,7 +105,6 @@ def login_and_prepare(context: BrowserContext, email: str, password: str, label:
     print(f"[{label}] Acessando tela de login...")
     page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=60000)
 
-    # Aguarda possivel verificacao passiva do Cloudflare e o form do Laravel Blade
     email_input = page.locator('input[name="email"]')
     email_input.wait_for(state="visible", timeout=45000)
 
@@ -116,7 +117,6 @@ def login_and_prepare(context: BrowserContext, email: str, password: str, label:
     if "/login" in page.url:
         raise RuntimeError(f"[{label}] Login falhou — permaneceu em /login. Verifique credenciais nos Secrets.")
 
-    # Abre /painel/compartilhar para garantir cookies XSRF-TOKEN atualizados
     page.goto(SHARE_URL, wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(1500)
 
@@ -134,7 +134,6 @@ def fetch_premium_articles(page: Page) -> Tuple[int, List[Dict[str, Any]]]:
         data_p2 = api_get_json(page, "/api/dashboard/share?premium=1&page=1")
         articles.extend([a for a in (data_p2.get("articles") or []) if a.get("link")])
 
-    # Deduplica preservando ordem do topo
     seen = set()
     unique_premium = []
     for art in articles:
@@ -187,7 +186,6 @@ def pick_random_normals(pool: List[Dict[str, Any]], needed: int, label: str) -> 
 
     chosen: List[Dict[str, Any]] = []
 
-    # Prioriza diversidade de dominios na primeira passada aleatoria para nao ficar sequencial
     used_domains = set()
     remaining_fresh = []
     for art in fresh_candidates:
@@ -210,10 +208,8 @@ def pick_random_normals(pool: List[Dict[str, Any]], needed: int, label: str) -> 
             break
         chosen.append(art)
 
-    # Embaralha a ordem final das normais (mantendo apenas as Premium fixas no topo)
     rng.shuffle(chosen)
 
-    # Atualiza memoria das ultimas normais usadas para rotacionar de 1 em 1 hora
     updated_recent = [a["id"] for a in chosen] + [
         i for i in (history_data.get("recent_normal_ids") or []) if i not in {a["id"] for a in chosen}
     ]
@@ -254,7 +250,6 @@ def collect_for_account(
         final_articles = selected_premium + selected_normal
         xsrf_token = get_xsrf_token(context)
 
-        # Registra cada link como copiado/divulgado no backend (mesmo efeito do botao "Copiar link")
         registered_count = 0
         for art in final_articles:
             if not art.get("shared") and xsrf_token:
@@ -264,7 +259,6 @@ def collect_for_account(
         final_links = [art["link"].strip() for art in final_articles if art.get("link")]
 
         output_file = ROOT_DIR / f"links_{label}.txt"
-        # Formato identico ao txt modelo: apenas links, pulando 1 linha em branco entre cada um
         output_file.write_text("\n\n".join(final_links), encoding="utf-8")
 
         print(
@@ -275,8 +269,9 @@ def collect_for_account(
 
         return {
             "label": label,
+            "email": email,
             "publisher_id": me.get("id"),
-            "output_file": output_file.name,
+            "output_file": output_file,
             "premium_count": premium_total,
             "premium_picked": len(selected_premium),
             "normal_picked": len(selected_normal),
@@ -287,7 +282,7 @@ def collect_for_account(
         context.close()
 
 
-def update_premium_tracker(results: List[Dict[str, Any]]) -> None:
+def update_premium_tracker(results: List[Dict[str, Any]]) -> str:
     tracker_path = STATE_DIR / "premium_tracker.json"
     tracker = load_json(
         tracker_path,
@@ -315,7 +310,12 @@ def update_premium_tracker(results: List[Dict[str, Any]]) -> None:
     elif prev_count == 0 and current_count > 0:
         event_label = f"🔥 ATIVOU AGORA! ({current_count} Premium)"
         tracker.setdefault("activation_events", []).insert(
-            0, {"detected_at_brt": ts, "previous_run_brt": (tracker["runs"][0]["ts_brt"] if tracker.get("runs") else "?"), "count": current_count}
+            0,
+            {
+                "detected_at_brt": ts,
+                "previous_run_brt": (tracker["runs"][0]["ts_brt"] if tracker.get("runs") else "?"),
+                "count": current_count,
+            },
         )
     elif prev_count > 0 and current_count == 0:
         event_label = "🌙 DESATIVOU (virou 0)"
@@ -342,7 +342,6 @@ def update_premium_tracker(results: List[Dict[str, Any]]) -> None:
     tracker["deactivation_events"] = tracker.get("deactivation_events", [])[:30]
     save_json(tracker_path, tracker)
 
-    # Gera RELATORIO_PREMIUM.md legivel no repositorio para descobrir o horario exato de ativacao
     activations = tracker.get("activation_events") or []
     if activations:
         last_act = activations[0]
@@ -389,6 +388,85 @@ def update_premium_tracker(results: List[Dict[str, Any]]) -> None:
         lines.append(f"| `{run['ts_brt']}` | **{run['premium_count']}** | {run['event']} | {titles_str} |")
 
     (ROOT_DIR / "RELATORIO_PREMIUM.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return event_label
+
+
+def telegram_send_document(
+    bot_token: str,
+    chat_id: str,
+    file_path: Path,
+    caption: str,
+    topic_id: Optional[str] = None,
+) -> None:
+    boundary = f"----WebKitFormBoundary{uuid.uuid4().hex}"
+    body_parts: List[bytes] = []
+
+    def add_field(name: str, value: str) -> None:
+        body_parts.append(
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+                f"{value}\r\n"
+            ).encode("utf-8")
+        )
+
+    add_field("chat_id", chat_id)
+    if topic_id:
+        add_field("message_thread_id", str(topic_id))
+    add_field("caption", caption)
+
+    file_bytes = file_path.read_bytes()
+    body_parts.append(
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="document"; filename="{file_path.name}"\r\n'
+            f"Content-Type: text/plain; charset=utf-8\r\n\r\n"
+        ).encode("utf-8")
+        + file_bytes
+        + b"\r\n"
+    )
+    body_parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    payload = b"".join(body_parts)
+
+    url = f"https://api.telegram.org/bot{bot_token}/sendDocument"
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        res = json.loads(resp.read().decode("utf-8"))
+        if not res.get("ok"):
+            raise RuntimeError(f"Telegram recusou envio de {file_path.name}: {res}")
+
+
+def send_results_to_telegram(results: List[Dict[str, Any]], event_label: str) -> None:
+    bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    topic_id = os.getenv("TELEGRAM_TOPIC_ID", "").strip() or None
+
+    if not bot_token or not chat_id:
+        print("[Telegram] TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID nao configurados — pulando envio Telegram.")
+        return
+
+    ts = now_brt().strftime("%d/%m %H:%M")
+    for res in results:
+        file_path: Path = res["output_file"]
+        caption = (
+            f"👤 Conta: {res['email']}\n"
+            f"💎 Premium no topo: {res['premium_picked']} | 🎲 Normais: {res['normal_picked']}\n"
+            f"📡 Radar Premium: {event_label}\n"
+            f"🕒 {ts} BRT"
+        )
+        telegram_send_document(
+            bot_token=bot_token,
+            chat_id=chat_id,
+            file_path=file_path,
+            caption=caption,
+            topic_id=topic_id,
+        )
+        print(f"[Telegram] Enviado {file_path.name} para chat {chat_id} (topico={topic_id})!")
 
 
 def main() -> int:
@@ -438,7 +516,8 @@ def main() -> int:
         finally:
             browser.close()
 
-    update_premium_tracker(results)
+    event_label = update_premium_tracker(results)
+    send_results_to_telegram(results, event_label)
     print("Todas as contas foram processadas com sucesso!")
     return 0
 
