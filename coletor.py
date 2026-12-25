@@ -378,7 +378,7 @@ def pick_random_normals(pool: List[Dict[str, Any]], needed: int, label: str) -> 
 
 
 def collect_for_account(
-    browser: Browser, label: str, email: str, password: str
+    browser: Browser, label: str, email: str, password: str, collect_links: bool = True
 ) -> Dict[str, Any]:
     context = browser.new_context(
         locale="pt-BR",
@@ -393,6 +393,24 @@ def collect_for_account(
     try:
         page, me = login_and_prepare(context, email=email, password=password, label=label)
         today_stats, yesterday_stats = fetch_account_dashboard_stats(page, me=me, label=label)
+
+        output_file = ROOT_DIR / f"links_{label}.txt"
+        if not collect_links:
+            print(f"[{label}] Saldo analisado (ciclo 5m) — links mantidos para a próxima virada de hora.")
+            return {
+                "label": label,
+                "email": email,
+                "publisher_id": me.get("id"),
+                "links_collected": False,
+                "output_file": output_file,
+                "premium_count": 0,
+                "premium_picked": 0,
+                "normal_picked": 0,
+                "premium_titles": [],
+                "links_count": 0,
+                "today_stats": today_stats,
+                "yesterday_stats": yesterday_stats,
+            }
 
         # Vai para aba Compartilhar coletar os 10 links da hora
         page.goto(SHARE_URL, wait_until="domcontentloaded", timeout=60000)
@@ -417,7 +435,6 @@ def collect_for_account(
 
         final_links = [art["link"].strip() for art in final_articles if art.get("link")]
 
-        output_file = ROOT_DIR / f"links_{label}.txt"
         output_file.write_text("\n\n".join(final_links), encoding="utf-8")
 
         print(
@@ -430,6 +447,7 @@ def collect_for_account(
             "label": label,
             "email": email,
             "publisher_id": me.get("id"),
+            "links_collected": True,
             "output_file": output_file,
             "premium_count": premium_total,
             "premium_picked": len(selected_premium),
@@ -441,6 +459,44 @@ def collect_for_account(
         }
     finally:
         context.close()
+
+
+def get_cached_premium_event_label() -> str:
+    tracker_path = STATE_DIR / "premium_tracker.json"
+    tracker = load_json(tracker_path, {})
+    runs = tracker.get("runs") or []
+    if runs and isinstance(runs[0], dict) and runs[0].get("event"):
+        return str(runs[0]["event"])
+    last_cnt = tracker.get("last_premium_count")
+    if isinstance(last_cnt, int):
+        return f"💎 ATIVO ({last_cnt} Premium)" if last_cnt > 0 else "🌙 DESATIVADO (0 Premium)"
+    return "Monitorando (1 em 1h)"
+
+
+def resolve_collect_links(
+    requested_mode: str, tg_state: Dict[str, Any], now_dt: datetime
+) -> Tuple[bool, str]:
+    mode = (requested_mode or "auto").strip().lower()
+    current_hour_key = now_dt.strftime("%Y-%m-%d %H")
+
+    if mode in ("completo", "full", "links"):
+        return True, f"modo forçado ({mode})"
+    if mode in ("saldo", "balance", "stats"):
+        return False, f"modo forçado ({mode})"
+
+    last_hour_key = str(tg_state.get("last_links_hour_brt") or "").strip()
+    if not last_hour_key:
+        links_msgs = tg_state.get("links_messages") or {}
+        latest_ts = max(
+            (str((v or {}).get("updated_at_brt") or "") for v in links_msgs.values() if isinstance(v, dict)),
+            default="",
+        )
+        if len(latest_ts) >= 13:
+            last_hour_key = latest_ts[:13]
+
+    if last_hour_key != current_hour_key:
+        return True, f"nova hora detectada ({last_hour_key or 'nenhuma'} -> {current_hour_key})"
+    return False, f"mesma hora ({current_hour_key}) — apenas saldo (5 em 5 min)"
 
 
 def update_premium_tracker(results: List[Dict[str, Any]]) -> str:
@@ -930,7 +986,7 @@ def build_report_html(
             [
                 "🚨🔥 <b>PLACAR AO VIVO — SHARESFORYOU</b> 🔥🚨",
                 f"📅 <b>Hoje:</b> <code>{date_br}</code>   •   🕒 <b>Atualizado:</b> <code>{updated_time_brt} BRT</code>",
-                "📌 <i>Fixado até meia-noite • Editado na mesma mensagem de 1 em 1h</i>",
+                "📌 <i>Fixado até meia-noite • Saldo de 5 em 5 min • Links de 1 em 1h</i>",
                 "",
                 "<blockquote>"
                 "💰 <b>TOTAL DAS CONTAS (HOJE)</b>\n"
@@ -949,6 +1005,8 @@ def build_report_html(
         label_esc = html.escape(str(acc.get("label") or f"conta{idx+1}"))
         acc_sym = str(acc.get("currency_symbol") or symbol)
         rev_str = fmt_brl(float(acc.get("revenue_brl") or 0.0), acc_sym)
+        bal_str = fmt_brl(float(acc.get("balance_brl") or 0.0), acc_sym)
+        month_str = fmt_brl(float(acc.get("month_brl") or 0.0), acc_sym)
         paid = int(acc.get("paid_clicks") or 0)
         visitors = int(acc.get("visitors") or 0)
         left = int(acc.get("left") or 0)
@@ -961,6 +1019,7 @@ def build_report_html(
             lines.append(f"├ 💰 <b>Fechamento Hoje:</b> <code>{rev_str}</code>")
         else:
             lines.append(f"├ 💰 <b>Hoje:</b> <code>{rev_str}</code>   <i>(🟢 {fmt_int(online)} ao vivo)</i>")
+        lines.append(f"├ 🏦 <b>Saldo:</b> <code>{bal_str}</code>   •   📅 <b>Mês:</b> <code>{month_str}</code>")
         lines.append(
             f"├ 🎯 <b>Cliques Aceitos:</b> <code>{acc_pct_str}</code> das visitas "
             f"<i>({paid_valid_pct}% dos válidos)</i>"
@@ -1002,22 +1061,33 @@ def archive_daily_report(date_str: str, closed_accounts: List[Dict[str, Any]], m
     save_json(DAILY_HISTORY_PATH, history)
 
 
-def sync_telegram_dashboard_and_links(results: List[Dict[str, Any]], event_label: str) -> None:
+def sync_telegram_dashboard_and_links(
+    results: List[Dict[str, Any]],
+    event_label: str,
+    collect_links: bool,
+    run_hour_key: str,
+) -> None:
     bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     topic_id = os.getenv("TELEGRAM_TOPIC_ID", "").strip() or None
-
-    if not bot_token or not chat_id:
-        print("[Telegram] TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID nao configurados — pulando envio Telegram.")
-        return
 
     tg_state = load_json(
         TELEGRAM_STATE_PATH,
         {
             "daily_report": None,
             "links_messages": {},
+            "last_links_hour_brt": None,
         },
     )
+
+    if collect_links:
+        tg_state["last_links_hour_brt"] = run_hour_key
+        tg_state["last_links_updated_at_brt"] = now_brt().strftime("%Y-%m-%d %H:%M:%S")
+        save_json(TELEGRAM_STATE_PATH, tg_state)
+
+    if not bot_token or not chat_id:
+        print("[Telegram] TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID nao configurados — pulando envio Telegram.")
+        return
 
     now_dt = now_brt()
     time_hm = now_dt.strftime("%H:%M")
@@ -1103,7 +1173,11 @@ def sync_telegram_dashboard_and_links(results: List[Dict[str, Any]], event_label
         f"(msg_id={live_msg_id})!"
     )
 
-    # ── 3. LINKS POR CONTA (NÃO FIXAR — SEMPRE EDITAR AS MENSAGENS EXISTENTES IN-PLACE) ──
+    if not collect_links:
+        print("[Telegram] Modo SALDO (5 em 5 min): mensagens de links mantidas intactas (atualizam de 1 em 1h).")
+        return
+
+    # ── 3. LINKS POR CONTA (1 EM 1 HORA — NÃO FIXAR, SEMPRE EDITAR IN-PLACE) ──
     links_messages: Dict[str, Any] = tg_state.setdefault("links_messages", {})
 
     for idx, res in enumerate(results):
@@ -1199,6 +1273,22 @@ def main() -> int:
         return 1
 
     STATE_DIR.mkdir(parents=True, exist_ok=True)
+    run_started_dt = now_brt()
+    run_hour_key = run_started_dt.strftime("%Y-%m-%d %H")
+    requested_mode = os.getenv("COLLECT_MODE", "auto").strip() or "auto"
+
+    tg_state_initial = load_json(TELEGRAM_STATE_PATH, {})
+    collect_links, mode_reason = resolve_collect_links(
+        requested_mode=requested_mode,
+        tg_state=tg_state_initial,
+        now_dt=run_started_dt,
+    )
+    run_mode_name = "completo" if collect_links else "saldo"
+    print(
+        f"=== MODO DE EXECUÇÃO: {run_mode_name.upper()} "
+        f"({'Saldo + Links da Hora' if collect_links else 'Apenas Saldo 5/5m'}) | Motivo: {mode_reason} ==="
+    )
+
     results: List[Dict[str, Any]] = []
 
     with sync_playwright() as p:
@@ -1217,14 +1307,27 @@ def main() -> int:
                     label=acc["label"],
                     email=acc["email"],
                     password=acc["password"],
+                    collect_links=collect_links,
                 )
                 results.append(res)
         finally:
             browser.close()
 
-    event_label = update_premium_tracker(results)
-    sync_telegram_dashboard_and_links(results, event_label)
-    print("Todas as contas foram processadas com sucesso!")
+    event_label = update_premium_tracker(results) if collect_links else get_cached_premium_event_label()
+    sync_telegram_dashboard_and_links(
+        results=results,
+        event_label=event_label,
+        collect_links=collect_links,
+        run_hour_key=run_hour_key,
+    )
+
+    gh_output = os.getenv("GITHUB_OUTPUT", "").strip()
+    if gh_output:
+        with open(gh_output, "a", encoding="utf-8") as fh:
+            fh.write(f"links_updated={'true' if collect_links else 'false'}\n")
+            fh.write(f"run_mode={run_mode_name}\n")
+
+    print(f"Todas as contas foram processadas com sucesso no modo {run_mode_name.upper()}!")
     return 0
 
 

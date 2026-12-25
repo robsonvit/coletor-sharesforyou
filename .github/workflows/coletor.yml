@@ -1,12 +1,21 @@
-name: Coletor de Links SharesForYou (1 em 1h)
+name: Coletor SharesForYou (Saldo 5/5m + Links 1/1h)
 
 on:
   schedule:
-    # Roda de 1 em 1 hora (inclui 00:05 BRT = 03:05 UTC para fechar Relatório Final e abrir novo dia)
-    - cron: "5 * * * *"
-    # Captura pré-meia-noite (23:55 BRT = 02:55 UTC) antes do reset das 00:00 BRT
-    - cron: "55 2 * * *"
+    # Analisa o saldo de 5 em 5 minutos (24h/dia, incluindo 23:55 e 00:05 BRT).
+    # Os links continuam sendo coletados apenas 1 vez por hora fechada (modo auto).
+    - cron: "*/5 * * * *"
   workflow_dispatch:
+    inputs:
+      modo:
+        description: "Modo (auto = saldo 5/5m + links 1/1h | saldo = só saldo | completo = saldo + links)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - saldo
+          - completo
 
 permissions:
   contents: write
@@ -18,7 +27,7 @@ concurrency:
 jobs:
   coletar-links:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 8
 
     steps:
       - name: Checkout do repositório
@@ -34,15 +43,16 @@ jobs:
 
       - name: Instalar dependências e Chromium
         run: |
-          python -m pip install --upgrade pip
           pip install -r requirements.txt
           python -m playwright install --with-deps chromium
 
       - name: Sincronizar estado mais recente do repositório
         run: git pull --rebase origin main
 
-      - name: Executar coletor e placar ao vivo nas contas
+      - name: Analisar saldo (5/5m) e coletar links (1/1h)
+        id: coletor
         env:
+          COLLECT_MODE: ${{ inputs.modo || 'auto' }}
           ACC1_LABEL: robsonvitapm67
           ACC1_EMAIL: ${{ secrets.ACC1_EMAIL }}
           ACC1_PASSWORD: ${{ secrets.ACC1_PASSWORD }}
@@ -57,7 +67,8 @@ jobs:
           TELEGRAM_TOPIC_ID: ${{ secrets.TELEGRAM_TOPIC_ID }}
         run: python coletor.py
 
-      - name: Publicar arquivos .txt como Artifact da Run
+      - name: Publicar arquivos .txt como Artifact (apenas quando links atualizam 1/1h)
+        if: steps.coletor.outputs.links_updated == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: links-sharesforyou
@@ -66,7 +77,7 @@ jobs:
             RELATORIO_PREMIUM.md
           retention-days: 7
 
-      - name: Salvar listas atualizadas, estado Telegram e radar Premium
+      - name: Salvar placar, listas e estado no repositório
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -75,7 +86,13 @@ jobs:
             echo "Nenhuma alteração para commitar."
           else
             DATA_BRT=$(TZ="America/Sao_Paulo" date +"%d/%m/%Y %H:%M")
-            git commit -m "chore(links): atualizar placar, listas e estado (${DATA_BRT} BRT)"
+            MODO="${{ steps.coletor.outputs.run_mode || 'saldo' }}"
+            if [ "$MODO" = "completo" ]; then
+              MSG="chore(links+saldo): atualizar placar, listas da hora e estado (${DATA_BRT} BRT)"
+            else
+              MSG="chore(saldo): atualizar placar ao vivo 5m (${DATA_BRT} BRT)"
+            fi
+            git commit -m "$MSG"
             git pull --rebase origin main
             git push origin main
           fi
