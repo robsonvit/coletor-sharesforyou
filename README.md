@@ -1,14 +1,8 @@
-# 🔗 Coletor Automático SharesForYou (Multi-Conta + Radar Premium)
+# 🔗 Coletor Automático SharesForYou (Multi-Conta + Placar Ao Vivo + Radar Premium)
 
-Automação que roda de **1 em 1 hora** via **GitHub Actions** para coletar 10 links rastreados de cada conta no SharesForYou:
+Automação que roda de **1 em 1 hora** (com blindagem extra às **23:55 BRT** e **00:05 BRT**) via **GitHub Actions** para monitorar faturamento ao vivo, taxa de aceitação de cliques e coletar 10 links rastreados de cada conta no SharesForYou:
 
-- **`links_robsonvitapm67.txt`** → 10 links exclusivos da conta `robsonvitapm67` (separados por 1 linha em branco, apenas links puros).
-- **`links_agenciaaguiacontact.txt`** → 10 links exclusivos da conta `agenciaaguiacontact` (separados por 1 linha em branco, apenas links puros).
-- **`links_graziellesales2020.txt`** → 10 links exclusivos da conta `graziellesales2020` (separados por 1 linha em branco, apenas links puros).
-- **`RELATORIO_PREMIUM.md`** → Radar automático hora a hora (horário de Brasília) que detecta o momento exato em que as notícias **Premium** reativam após o reset da meia-noite.
-
-## ⚙️ Regras de Coleta
-1. **Premium sempre no topo:** Todas as notícias da aba **Premium** (`?premium=1`) entram primeiro na lista. Quando o site zera as Premium à meia-noite, as 10 vagas são preenchidas com notícias normais.
-2. **Normais aleatórias e rotativas (1 em 1h):** As vagas restantes até completar 10 links são sorteadas **aleatoriamente** (não em sequência) entre as últimas 4 páginas (~64 artigos recentes), priorizando diversidade de domínios e sem repetir links já usados nas horas anteriores (`state/`).
-3. **Registro de Divulgação:** Cada link coletado dispara o registro oficial de cópia (`POST /api/dashboard/share/{id}/register`), igual ao botão **"Copiar link"**.
-4. **Credenciais Privadas:** E-mails e senhas ficam armazenados exclusivamente nos **GitHub Actions Secrets** (`ACC1_EMAIL`, `ACC1_PASSWORD`, `ACC2_EMAIL`, `ACC2_PASSWORD`).
+- **🚨 Placar Ao Vivo Fixado no Telegram:** Entra na aba **Início** (`/painel`) e **Acompanhar → Contagem** (`/painel/contagem`) de todas as contas, calcula o valor de **"Hoje"**, o somatório **"TOTAL DAS CONTAS"** e a **% de cliques aceitos por conta**, mantendo **1 única mensagem fixada e editada de 1 em 1h** até a meia-noite.
+- **🏁 Fechamento Meia-Noite Sem Perda de Dados:** Faz snapshot pré-meia-noite (`23:55 BRT`) e reconcilia pós-virada (`00:05 BRT`) com `counting?period=yesterday` (`00:00` às `23:59:59`), **editando** a mensagem do dia para **Relatório Final**, **desafixando** e **iniciando + fixando** um novo placar para o novo dia.
+- **🔄 Links Editados In-Place (Zero Spam):** Os arquivos `links_*.txt` e os blocos `<pre>` de cópia em 1 clique são **editados nas mesmas mensagens** (`editMessageMedia` + `editMessageText`), sem fixar e sem poluir o tópico com dezenas de mensagens repetidas.
+- **`RELATORIO_PREMIUM.md`** → Radar automático hora a hora (BRT) que detecta o momento exato em que as notícias **Premium** reativam após o reset da meia-noite.

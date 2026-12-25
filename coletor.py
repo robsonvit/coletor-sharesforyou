@@ -3,6 +3,7 @@ import json
 import os
 import random
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -14,6 +15,8 @@ from playwright.sync_api import Browser, BrowserContext, Page, sync_playwright
 
 BASE_URL = "https://www.sharesforyou.com"
 LOGIN_URL = f"{BASE_URL}/login"
+HOME_URL = f"{BASE_URL}/painel"
+COUNTING_URL = f"{BASE_URL}/painel/contagem"
 SHARE_URL = f"{BASE_URL}/painel/compartilhar"
 
 TOTAL_LINKS = 10
@@ -24,10 +27,49 @@ TRACKER_MAX_ROWS = 96      # Ultimas 96 execucoes (~4 dias de monitoramento hora
 BRT = timezone(timedelta(hours=-3))
 ROOT_DIR = Path(__file__).resolve().parent
 STATE_DIR = ROOT_DIR / "state"
+TELEGRAM_STATE_PATH = STATE_DIR / "telegram_state.json"
+DAILY_HISTORY_PATH = STATE_DIR / "daily_reports_history.json"
+
+ACCOUNT_BADGES = [
+    "🟦 CONTA 1",
+    "🟧 CONTA 2",
+    "🟩 CONTA 3",
+    "🟪 CONTA 4",
+    "🟨 CONTA 5",
+    "🟥 CONTA 6",
+    "🟫 CONTA 7",
+    "⬛ CONTA 8",
+    "⬜ CONTA 9",
+    "🔷 CONTA 10",
+]
 
 
 def now_brt() -> datetime:
     return datetime.now(BRT)
+
+
+def fmt_brl(value: float, symbol: str = "R$") -> str:
+    formatted = f"{float(value):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{symbol} {formatted}"
+
+
+def fmt_int(value: int) -> str:
+    return f"{int(value):,}".replace(",", ".")
+
+
+def fmt_pct(num: float, den: float) -> str:
+    if den <= 0:
+        return "0,0%"
+    pct = (float(num) / float(den)) * 100.0
+    return f"{pct:.1f}".replace(".", ",") + "%"
+
+
+def fmt_date_br(iso_date: str) -> str:
+    try:
+        dt = datetime.strptime(iso_date[:10], "%Y-%m-%d")
+        return dt.strftime("%d/%m/%Y")
+    except Exception:
+        return iso_date
 
 
 def load_json(path: Path, default: Any) -> Any:
@@ -118,12 +160,123 @@ def login_and_prepare(context: BrowserContext, email: str, password: str, label:
     if "/login" in page.url:
         raise RuntimeError(f"[{label}] Login falhou — permaneceu em /login. Verifique credenciais nos Secrets.")
 
-    page.goto(SHARE_URL, wait_until="domcontentloaded", timeout=60000)
-    page.wait_for_timeout(1500)
+    # Garante entrada na aba Inicio (/painel)
+    if "/painel" not in page.url or page.url.rstrip("/") != HOME_URL:
+        page.goto(HOME_URL, wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_timeout(1200)
 
     me = api_get_json(page, "/api/dashboard/me")
-    print(f"[{label}] Autenticado com sucesso! Publisher ID: {me.get('id')}")
+    print(f"[{label}] Autenticado com sucesso na aba Inicio! Publisher ID: {me.get('id')}")
     return page, me
+
+
+def fetch_account_dashboard_stats(
+    page: Page, me: Dict[str, Any], label: str
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """
+    Coleta os dados reais ao vivo da aba Inicio (/painel) e da aba
+    Acompanhar -> Contagem (/painel/contagem), convertendo valores USD -> BRL
+    pela taxa oficial me.currency.rate do painel.
+    """
+    currency = me.get("currency") or {}
+    rate = float(currency.get("rate") or 1.0)
+    symbol = str(currency.get("symbol") or "R$")
+    nickname = str(me.get("nickname") or me.get("name") or label).strip()
+
+    # 1. Aba Inicio (/painel) -> /api/dashboard/live e /api/dashboard/home
+    live = api_get_json(page, "/api/dashboard/live")
+    home = api_get_json(page, "/api/dashboard/home")
+
+    # 2. Aba Acompanhar -> Contagem (/painel/contagem) -> period=today e period=yesterday
+    page.goto(COUNTING_URL, wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_timeout(1000)
+    counting_today = api_get_json(page, "/api/dashboard/counting?period=today")
+    counting_yesterday = api_get_json(page, "/api/dashboard/counting?period=yesterday")
+
+    t_totals = counting_today.get("totals") or {}
+    visitors_today = int(t_totals.get("visitors") or 0)
+    left_today = int(t_totals.get("left") or 0)
+    valid_today = max(int(t_totals.get("valid") or 0), int(live.get("valid_today") or 0))
+    paid_clicks_today = max(int(t_totals.get("clicks") or 0), int(live.get("clicks_today") or 0))
+    if paid_clicks_today > visitors_today:
+        visitors_today = paid_clicks_today + left_today
+    if valid_today < paid_clicks_today:
+        valid_today = paid_clicks_today
+
+    rev_live_brl = float(live.get("revenue_today") or 0.0) * rate
+    rev_cnt_brl = float(t_totals.get("revenue") or 0.0) * rate
+    revenue_today_brl = round(max(rev_live_brl, rev_cnt_brl), 2)
+
+    cards = home.get("cards") or {}
+    month_card = cards.get("month") or {}
+    month_brl = round(float(month_card.get("revenue") or 0.0) * rate, 2)
+    balance_brl = round(float(cards.get("balance") or 0.0) * rate, 2)
+    online_now = int(live.get("online") or 0)
+    server_date = str(home.get("date") or counting_today.get("start") or now_brt().strftime("%Y-%m-%d"))
+
+    paid_of_valid_pct = int((paid_clicks_today / valid_today) * 100) if valid_today > 0 else 100
+
+    today_stats = {
+        "date": server_date,
+        "label": label,
+        "nickname": nickname,
+        "currency_symbol": symbol,
+        "currency_rate": rate,
+        "online": online_now,
+        "revenue_brl": revenue_today_brl,
+        "visitors": visitors_today,
+        "left": left_today,
+        "valid": valid_today,
+        "paid_clicks": paid_clicks_today,
+        "accept_pct_num": round((paid_clicks_today / visitors_today * 100.0), 2) if visitors_today > 0 else 0.0,
+        "paid_of_valid_pct": paid_of_valid_pct,
+        "month_brl": month_brl,
+        "balance_brl": balance_brl,
+    }
+
+    # Dados consolidados de Ontem (usados logo apos 00:00 para fechar o Relatorio Final sem perder 1 segundo)
+    y_totals = counting_yesterday.get("totals") or {}
+    y_card = cards.get("yesterday") or {}
+    y_date = str(counting_yesterday.get("start") or "")
+    y_visitors = int(y_totals.get("visitors") or 0)
+    y_left = int(y_totals.get("left") or 0)
+    y_valid = max(int(y_totals.get("valid") or 0), int(y_card.get("valid") or 0))
+    y_paid_clicks = max(int(y_totals.get("clicks") or 0), int(y_card.get("clicks") or 0))
+    if y_paid_clicks > y_visitors:
+        y_visitors = y_paid_clicks + y_left
+    if y_valid < y_paid_clicks:
+        y_valid = y_paid_clicks
+
+    y_rev_brl = round(
+        max(float(y_totals.get("revenue") or 0.0), float(y_card.get("revenue") or 0.0)) * rate,
+        2,
+    )
+    y_paid_of_valid_pct = int((y_paid_clicks / y_valid) * 100) if y_valid > 0 else 100
+
+    yesterday_stats = {
+        "date": y_date,
+        "label": label,
+        "nickname": nickname,
+        "currency_symbol": symbol,
+        "currency_rate": rate,
+        "online": 0,
+        "revenue_brl": y_rev_brl,
+        "visitors": y_visitors,
+        "left": y_left,
+        "valid": y_valid,
+        "paid_clicks": y_paid_clicks,
+        "accept_pct_num": round((y_paid_clicks / y_visitors * 100.0), 2) if y_visitors > 0 else 0.0,
+        "paid_of_valid_pct": y_paid_of_valid_pct,
+        "month_brl": month_brl,
+        "balance_brl": balance_brl,
+    }
+
+    print(
+        f"[{label}] Inicio + Contagem ({server_date}): Hoje={fmt_brl(revenue_today_brl, symbol)} | "
+        f"Aceitos={fmt_int(paid_clicks_today)}/{fmt_int(visitors_today)} "
+        f"({fmt_pct(paid_clicks_today, visitors_today)}) | Ao vivo={online_now}"
+    )
+    return today_stats, yesterday_stats
 
 
 def fetch_premium_articles(page: Page) -> Tuple[int, List[Dict[str, Any]]]:
@@ -239,6 +392,11 @@ def collect_for_account(
     )
     try:
         page, me = login_and_prepare(context, email=email, password=password, label=label)
+        today_stats, yesterday_stats = fetch_account_dashboard_stats(page, me=me, label=label)
+
+        # Vai para aba Compartilhar coletar os 10 links da hora
+        page.goto(SHARE_URL, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(1200)
 
         premium_total, premium_articles = fetch_premium_articles(page)
         selected_premium = premium_articles[:TOTAL_LINKS]
@@ -278,6 +436,8 @@ def collect_for_account(
             "normal_picked": len(selected_normal),
             "premium_titles": [a.get("title", "")[:80] for a in selected_premium],
             "links_count": len(final_links),
+            "today_stats": today_stats,
+            "yesterday_stats": yesterday_stats,
         }
     finally:
         context.close()
@@ -392,18 +552,48 @@ def update_premium_tracker(results: List[Dict[str, Any]]) -> str:
     return event_label
 
 
-def telegram_send_document(
-    bot_token: str,
-    chat_id: str,
-    file_path: Path,
-    caption: str,
-    topic_id: Optional[str] = None,
-) -> Optional[int]:
-    boundary = f"----WebKitFormBoundary{uuid.uuid4().hex}"
-    body_parts: List[bytes] = []
+# ══════════════════════════════════════════════════════════════════════════════
+# TELEGRAM BOT API (ENVIO, EDIÇÃO IN-PLACE E FIXAÇÃO NO TÓPICO)
+# ══════════════════════════════════════════════════════════════════════════════
 
-    def add_field(name: str, value: str) -> None:
-        body_parts.append(
+def _telegram_request(url: str, data: bytes, headers: Dict[str, str]) -> Dict[str, Any]:
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=35) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", "ignore")
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+        return {"ok": False, "error_code": exc.code, "description": raw[:300]}
+
+
+def telegram_api_json(bot_token: str, method: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    url = f"https://api.telegram.org/bot{bot_token}/{method}"
+    return _telegram_request(
+        url=url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json; charset=utf-8"},
+    )
+
+
+def telegram_api_multipart(
+    bot_token: str,
+    method: str,
+    fields: Dict[str, str],
+    file_field: str,
+    filename: str,
+    file_bytes: bytes,
+) -> Dict[str, Any]:
+    boundary = f"----WebKitFormBoundary{uuid.uuid4().hex}"
+    parts: List[bytes] = []
+
+    for name, value in fields.items():
+        parts.append(
             (
                 f"--{boundary}\r\n"
                 f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
@@ -411,46 +601,50 @@ def telegram_send_document(
             ).encode("utf-8")
         )
 
-    add_field("chat_id", chat_id)
-    if topic_id:
-        add_field("message_thread_id", str(topic_id))
-    add_field("parse_mode", "HTML")
-    add_field("caption", caption)
-
-    file_bytes = file_path.read_bytes()
-    body_parts.append(
+    parts.append(
         (
             f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="document"; filename="{file_path.name}"\r\n'
+            f'Content-Disposition: form-data; name="{file_field}"; filename="{filename}"\r\n'
             f"Content-Type: text/plain; charset=utf-8\r\n\r\n"
         ).encode("utf-8")
         + file_bytes
         + b"\r\n"
     )
-    body_parts.append(f"--{boundary}--\r\n".encode("utf-8"))
-    payload = b"".join(body_parts)
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
 
-    url = f"https://api.telegram.org/bot{bot_token}/sendDocument"
-    req = urllib.request.Request(
-        url,
-        data=payload,
+    url = f"https://api.telegram.org/bot{bot_token}/{method}"
+    return _telegram_request(
+        url=url,
+        data=b"".join(parts),
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
-        method="POST",
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        res = json.loads(resp.read().decode("utf-8"))
-        if not res.get("ok"):
-            raise RuntimeError(f"Telegram recusou envio de {file_path.name}: {res}")
-        return res.get("result", {}).get("message_id")
 
 
-def telegram_send_copyable_text(
+def _is_not_modified_error(res: Dict[str, Any]) -> bool:
+    desc = str(res.get("description") or "").lower()
+    return "message is not modified" in desc
+
+
+def _is_missing_message_error(res: Dict[str, Any]) -> bool:
+    desc = str(res.get("description") or "").lower()
+    return any(
+        token in desc
+        for token in (
+            "message to edit not found",
+            "message_id_invalid",
+            "message can't be edited",
+            "chat not found",
+        )
+    )
+
+
+def telegram_send_text(
     bot_token: str,
     chat_id: str,
     html_text: str,
     topic_id: Optional[str] = None,
     reply_to_message_id: Optional[int] = None,
-) -> None:
+) -> int:
     payload: Dict[str, Any] = {
         "chat_id": chat_id,
         "text": html_text,
@@ -460,22 +654,355 @@ def telegram_send_copyable_text(
     if topic_id:
         payload["message_thread_id"] = int(topic_id)
     if reply_to_message_id:
-        payload["reply_parameters"] = {"message_id": int(reply_to_message_id)}
+        payload["reply_parameters"] = {"message_id": int(reply_to_message_id), "allow_sending_without_reply": True}
 
-    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
+    res = telegram_api_json(bot_token, "sendMessage", payload)
+    if not res.get("ok"):
+        raise RuntimeError(f"Telegram recusou sendMessage: {res}")
+    return int(res["result"]["message_id"])
+
+
+def telegram_edit_or_send_text(
+    bot_token: str,
+    chat_id: str,
+    html_text: str,
+    existing_message_id: Optional[int],
+    topic_id: Optional[str] = None,
+    reply_to_message_id: Optional[int] = None,
+) -> Tuple[int, bool]:
+    """
+    Edita a mensagem existente in-place. Retorna (message_id, was_created_new).
+    Se a mensagem foi apagada manualmente no grupo, recria automaticamente.
+    """
+    if existing_message_id:
+        payload: Dict[str, Any] = {
+            "chat_id": chat_id,
+            "message_id": int(existing_message_id),
+            "text": html_text,
+            "parse_mode": "HTML",
+            "link_preview_options": {"is_disabled": True},
+        }
+        res = telegram_api_json(bot_token, "editMessageText", payload)
+        if res.get("ok") or _is_not_modified_error(res):
+            return int(existing_message_id), False
+        if not _is_missing_message_error(res):
+            print(f"[Telegram] Aviso em editMessageText ({existing_message_id}): {res}")
+            return int(existing_message_id), False
+        print(f"[Telegram] Mensagem {existing_message_id} nao encontrada; criando nova...")
+
+    new_id = telegram_send_text(
+        bot_token=bot_token,
+        chat_id=chat_id,
+        html_text=html_text,
+        topic_id=topic_id,
+        reply_to_message_id=reply_to_message_id,
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        res = json.loads(resp.read().decode("utf-8"))
-        if not res.get("ok"):
-            raise RuntimeError(f"Telegram recusou sendMessage: {res}")
+    return new_id, True
 
 
-def send_results_to_telegram(results: List[Dict[str, Any]], event_label: str) -> None:
+def telegram_send_document(
+    bot_token: str,
+    chat_id: str,
+    file_path: Path,
+    caption: str,
+    topic_id: Optional[str] = None,
+) -> int:
+    fields: Dict[str, str] = {
+        "chat_id": chat_id,
+        "parse_mode": "HTML",
+        "caption": caption,
+    }
+    if topic_id:
+        fields["message_thread_id"] = str(int(topic_id))
+
+    res = telegram_api_multipart(
+        bot_token=bot_token,
+        method="sendDocument",
+        fields=fields,
+        file_field="document",
+        filename=file_path.name,
+        file_bytes=file_path.read_bytes(),
+    )
+    if not res.get("ok"):
+        raise RuntimeError(f"Telegram recusou sendDocument ({file_path.name}): {res}")
+    return int(res["result"]["message_id"])
+
+
+def telegram_edit_or_send_document(
+    bot_token: str,
+    chat_id: str,
+    file_path: Path,
+    caption: str,
+    existing_message_id: Optional[int],
+    topic_id: Optional[str] = None,
+) -> Tuple[int, bool]:
+    """
+    Edita o arquivo .txt + legenda da mensagem existente via editMessageMedia.
+    Se a mensagem nao existir mais, envia uma nova.
+    """
+    if existing_message_id:
+        media_obj = {
+            "type": "document",
+            "media": "attach://document",
+            "caption": caption,
+            "parse_mode": "HTML",
+        }
+        fields = {
+            "chat_id": chat_id,
+            "message_id": str(int(existing_message_id)),
+            "media": json.dumps(media_obj, ensure_ascii=False),
+        }
+        res = telegram_api_multipart(
+            bot_token=bot_token,
+            method="editMessageMedia",
+            fields=fields,
+            file_field="document",
+            filename=file_path.name,
+            file_bytes=file_path.read_bytes(),
+        )
+        if res.get("ok") or _is_not_modified_error(res):
+            return int(existing_message_id), False
+        if not _is_missing_message_error(res):
+            print(f"[Telegram] Aviso em editMessageMedia ({existing_message_id}): {res}")
+            return int(existing_message_id), False
+        print(f"[Telegram] Documento {existing_message_id} nao encontrado; enviando novo...")
+
+    new_id = telegram_send_document(
+        bot_token=bot_token,
+        chat_id=chat_id,
+        file_path=file_path,
+        caption=caption,
+        topic_id=topic_id,
+    )
+    return new_id, True
+
+
+def telegram_pin_message(bot_token: str, chat_id: str, message_id: int) -> bool:
+    res = telegram_api_json(
+        bot_token,
+        "pinChatMessage",
+        {
+            "chat_id": chat_id,
+            "message_id": int(message_id),
+            "disable_notification": True,
+        },
+    )
+    if not res.get("ok"):
+        desc = str(res.get("description") or "")
+        if "message_not_modified" in desc.lower() or "already pinned" in desc.lower():
+            return True
+        print(f"[Telegram] Aviso ao fixar mensagem {message_id} (verifique permissao 'Fixar mensagens' do bot): {res}")
+        return False
+    return True
+
+
+def telegram_unpin_message(bot_token: str, chat_id: str, message_id: int) -> bool:
+    res = telegram_api_json(
+        bot_token,
+        "unpinChatMessage",
+        {
+            "chat_id": chat_id,
+            "message_id": int(message_id),
+        },
+    )
+    if not res.get("ok"):
+        print(f"[Telegram] Aviso ao desafixar mensagem {message_id}: {res}")
+        return False
+    return True
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# CONSTRUÇÃO DO PLACAR AO VIVO (FIXADO) & RELATÓRIO FINAL DA MEIA-NOITE
+# ══════════════════════════════════════════════════════════════════════════════
+
+def reconcile_closed_day_stats(
+    prev_date: str,
+    last_snapshot_accounts: List[Dict[str, Any]],
+    results: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """
+    Combina os dados oficiais de `counting?period=yesterday` (que guardam 100%
+    dos cliques e valores ate 23:59:59 apos o reset da meia-noite) com o ultimo
+    snapshot salvo antes da virada (ex: 23:55 BRT), usando max() para garantir
+    PERDA ZERO de dados na virada de 00:00!
+    """
+    snap_by_label = {str(a.get("label")): a for a in (last_snapshot_accounts or [])}
+    closed_accounts: List[Dict[str, Any]] = []
+
+    for res in results:
+        label = res["label"]
+        snap = snap_by_label.get(label, {})
+        y_stats = res.get("yesterday_stats") or {}
+
+        if y_stats.get("date") == prev_date:
+            revenue_brl = round(max(float(y_stats.get("revenue_brl") or 0.0), float(snap.get("revenue_brl") or 0.0)), 2)
+            paid_clicks = max(int(y_stats.get("paid_clicks") or 0), int(snap.get("paid_clicks") or 0))
+            valid = max(int(y_stats.get("valid") or 0), int(snap.get("valid") or 0), paid_clicks)
+            visitors = max(int(y_stats.get("visitors") or 0), int(snap.get("visitors") or 0), paid_clicks)
+            left = max(int(y_stats.get("left") or 0), visitors - valid)
+            symbol = str(y_stats.get("currency_symbol") or snap.get("currency_symbol") or "R$")
+            nickname = str(y_stats.get("nickname") or snap.get("nickname") or label)
+            month_brl = float(snap.get("month_brl") or y_stats.get("month_brl") or 0.0)
+            balance_brl = float(y_stats.get("balance_brl") or snap.get("balance_brl") or 0.0)
+        elif snap:
+            revenue_brl = round(float(snap.get("revenue_brl") or 0.0), 2)
+            paid_clicks = int(snap.get("paid_clicks") or 0)
+            valid = max(int(snap.get("valid") or 0), paid_clicks)
+            visitors = max(int(snap.get("visitors") or 0), paid_clicks)
+            left = max(int(snap.get("left") or 0), visitors - valid)
+            symbol = str(snap.get("currency_symbol") or "R$")
+            nickname = str(snap.get("nickname") or label)
+            month_brl = float(snap.get("month_brl") or 0.0)
+            balance_brl = float(snap.get("balance_brl") or 0.0)
+        else:
+            revenue_brl = 0.0
+            paid_clicks = 0
+            valid = 0
+            visitors = 0
+            left = 0
+            symbol = "R$"
+            nickname = label
+            month_brl = 0.0
+            balance_brl = 0.0
+
+        paid_of_valid_pct = int((paid_clicks / valid) * 100) if valid > 0 else 100
+        closed_accounts.append(
+            {
+                "date": prev_date,
+                "label": label,
+                "nickname": nickname,
+                "currency_symbol": symbol,
+                "online": 0,
+                "revenue_brl": revenue_brl,
+                "visitors": visitors,
+                "left": left,
+                "valid": valid,
+                "paid_clicks": paid_clicks,
+                "accept_pct_num": round((paid_clicks / visitors * 100.0), 2) if visitors > 0 else 0.0,
+                "paid_of_valid_pct": paid_of_valid_pct,
+                "month_brl": month_brl,
+                "balance_brl": balance_brl,
+            }
+        )
+
+    return closed_accounts
+
+
+def build_report_html(
+    report_date: str,
+    accounts_stats: List[Dict[str, Any]],
+    event_label: str,
+    is_final: bool,
+    updated_time_brt: str,
+) -> str:
+    date_br = fmt_date_br(report_date)
+    symbol = str((accounts_stats[0].get("currency_symbol") if accounts_stats else "R$") or "R$")
+
+    total_rev = round(sum(float(a.get("revenue_brl") or 0.0) for a in accounts_stats), 2)
+    total_paid = sum(int(a.get("paid_clicks") or 0) for a in accounts_stats)
+    total_visitors = sum(int(a.get("visitors") or 0) for a in accounts_stats)
+    total_left = sum(int(a.get("left") or 0) for a in accounts_stats)
+    total_online = sum(int(a.get("online") or 0) for a in accounts_stats)
+    total_month = round(sum(float(a.get("month_brl") or 0.0) for a in accounts_stats), 2)
+    total_balance = round(sum(float(a.get("balance_brl") or 0.0) for a in accounts_stats), 2)
+
+    lines: List[str] = []
+
+    if is_final:
+        lines.extend(
+            [
+                f"🏁🏆 <b>RELATÓRIO FINAL DO DIA — {date_br}</b> 🏆🏁",
+                f"🔒 <b>Ciclo Fechado:</b> <code>00:00 às 23:59 BRT</code> <i>(100% consolidado sem perda)</i>",
+                "",
+                "<blockquote>"
+                f"💰 <b>TOTAL DAS CONTAS ({date_br})</b>\n"
+                f"💵 <b>Total Faturado:</b> <code>{fmt_brl(total_rev, symbol)}</code>\n"
+                f"🎯 <b>Cliques Aceitos:</b> <code>{fmt_pct(total_paid, total_visitors)}</code> "
+                f"<i>({fmt_int(total_paid)} de {fmt_int(total_visitors)} visitas)</i>\n"
+                f"❌ <b>Não Contaram:</b> <code>{fmt_int(total_left)}</code>\n"
+                f"🏦 <b>Saldo Somado:</b> <code>{fmt_brl(total_balance, symbol)}</code>"
+                "</blockquote>",
+                "",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                "🚨🔥 <b>PLACAR AO VIVO — SHARESFORYOU</b> 🔥🚨",
+                f"📅 <b>Hoje:</b> <code>{date_br}</code>   •   🕒 <b>Atualizado:</b> <code>{updated_time_brt} BRT</code>",
+                "📌 <i>Fixado até meia-noite • Editado na mesma mensagem de 1 em 1h</i>",
+                "",
+                "<blockquote>"
+                "💰 <b>TOTAL DAS CONTAS (HOJE)</b>\n"
+                f"💵 <b>Faturamento Ao Vivo:</b> <code>{fmt_brl(total_rev, symbol)}</code>\n"
+                f"🎯 <b>Cliques Aceitos:</b> <code>{fmt_pct(total_paid, total_visitors)}</code> "
+                f"<i>({fmt_int(total_paid)} de {fmt_int(total_visitors)} visitas)</i>\n"
+                f"🟢 <b>Lendo Agora:</b> <code>{fmt_int(total_online)} pessoas ao vivo</code>\n"
+                f"📅 <b>Mês:</b> <code>{fmt_brl(total_month, symbol)}</code>   |   🏦 <b>Saldo:</b> <code>{fmt_brl(total_balance, symbol)}</code>"
+                "</blockquote>",
+                "",
+            ]
+        )
+
+    for idx, acc in enumerate(accounts_stats):
+        badge = ACCOUNT_BADGES[idx % len(ACCOUNT_BADGES)]
+        label_esc = html.escape(str(acc.get("label") or f"conta{idx+1}"))
+        acc_sym = str(acc.get("currency_symbol") or symbol)
+        rev_str = fmt_brl(float(acc.get("revenue_brl") or 0.0), acc_sym)
+        paid = int(acc.get("paid_clicks") or 0)
+        visitors = int(acc.get("visitors") or 0)
+        left = int(acc.get("left") or 0)
+        online = int(acc.get("online") or 0)
+        paid_valid_pct = int(acc.get("paid_of_valid_pct") or 100)
+        acc_pct_str = fmt_pct(paid, visitors)
+
+        lines.append(f"<b>{badge} — {label_esc}</b>")
+        if is_final:
+            lines.append(f"├ 💰 <b>Fechamento Hoje:</b> <code>{rev_str}</code>")
+        else:
+            lines.append(f"├ 💰 <b>Hoje:</b> <code>{rev_str}</code>   <i>(🟢 {fmt_int(online)} ao vivo)</i>")
+        lines.append(
+            f"├ 🎯 <b>Cliques Aceitos:</b> <code>{acc_pct_str}</code> das visitas "
+            f"<i>({paid_valid_pct}% dos válidos)</i>"
+        )
+        lines.append(
+            f"└ 📊 <code>{fmt_int(paid)}</code> pagos  •  "
+            f"<code>{fmt_int(visitors)}</code> visitas  •  "
+            f"❌ <code>{fmt_int(left)}</code> recusados"
+        )
+        lines.append("")
+
+    event_esc = html.escape(event_label)
+    lines.append("━━━━━━━━━━━━━━━━━━━━━━")
+    if is_final:
+        lines.append(f"✅ <b>Dia {date_br} encerrado e desafixado! Novo relatório diário iniciado 👇</b>")
+    else:
+        lines.append(f"📡 <b>Radar Premium:</b> {event_esc}")
+        lines.append("⏳ <i>Relatório Final consolidado automaticamente à meia-noite (00:00)</i>")
+
+    return "\n".join(lines)
+
+
+def archive_daily_report(date_str: str, closed_accounts: List[Dict[str, Any]], message_id: Optional[int]) -> None:
+    history = load_json(DAILY_HISTORY_PATH, {"days": []})
+    days = [d for d in (history.get("days") or []) if d.get("date") != date_str]
+    days.insert(
+        0,
+        {
+            "date": date_str,
+            "closed_at_brt": now_brt().strftime("%Y-%m-%d %H:%M:%S"),
+            "telegram_message_id": message_id,
+            "total_revenue_brl": round(sum(float(a.get("revenue_brl") or 0.0) for a in closed_accounts), 2),
+            "total_paid_clicks": sum(int(a.get("paid_clicks") or 0) for a in closed_accounts),
+            "total_visitors": sum(int(a.get("visitors") or 0) for a in closed_accounts),
+            "accounts": closed_accounts,
+        },
+    )
+    history["days"] = days[:90]
+    save_json(DAILY_HISTORY_PATH, history)
+
+
+def sync_telegram_dashboard_and_links(results: List[Dict[str, Any]], event_label: str) -> None:
     bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     topic_id = os.getenv("TELEGRAM_TOPIC_ID", "").strip() or None
@@ -484,44 +1011,160 @@ def send_results_to_telegram(results: List[Dict[str, Any]], event_label: str) ->
         print("[Telegram] TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID nao configurados — pulando envio Telegram.")
         return
 
-    ts = now_brt().strftime("%d/%m às %H:%M")
-    badges = ["🟦 CONTA 1", "🟧 CONTA 2", "🟩 CONTA 3"]
+    tg_state = load_json(
+        TELEGRAM_STATE_PATH,
+        {
+            "daily_report": None,
+            "links_messages": {},
+        },
+    )
+
+    now_dt = now_brt()
+    time_hm = now_dt.strftime("%H:%M")
+    ts_short = now_dt.strftime("%d/%m às %H:%M")
+
+    today_accounts = [r["today_stats"] for r in results]
+    current_date = str(
+        (today_accounts[0].get("date") if today_accounts else None) or now_dt.strftime("%Y-%m-%d")
+    )
+
+    # ── 1. VIRADA DA MEIA-NOITE: FECHA E DESAFIXA O DIA ANTERIOR SEM PERDA DE DADOS ──
+    daily_report = tg_state.get("daily_report") or {}
+    prev_date = daily_report.get("date")
+    prev_msg_id = daily_report.get("message_id")
+    prev_finalized = bool(daily_report.get("finalized"))
+
+    if prev_date and prev_date != current_date and not prev_finalized:
+        print(f"[Telegram] Virada detectada ({prev_date} -> {current_date})! Consolidando Relatorio Final...")
+        closed_accounts = reconcile_closed_day_stats(
+            prev_date=prev_date,
+            last_snapshot_accounts=daily_report.get("last_snapshot") or [],
+            results=results,
+        )
+        final_html = build_report_html(
+            report_date=prev_date,
+            accounts_stats=closed_accounts,
+            event_label=event_label,
+            is_final=True,
+            updated_time_brt="23:59",
+        )
+        final_msg_id, _ = telegram_edit_or_send_text(
+            bot_token=bot_token,
+            chat_id=chat_id,
+            html_text=final_html,
+            existing_message_id=int(prev_msg_id) if prev_msg_id else None,
+            topic_id=topic_id,
+        )
+        if prev_msg_id:
+            telegram_unpin_message(bot_token=bot_token, chat_id=chat_id, message_id=int(prev_msg_id))
+
+        archive_daily_report(date_str=prev_date, closed_accounts=closed_accounts, message_id=final_msg_id)
+        print(f"[Telegram] Relatorio Final de {prev_date} editado na msg {final_msg_id} e desafixado!")
+        daily_report = {}
+
+    # ── 2. PLACAR AO VIVO DO DIA ATUAL (SEMPRE EDITANDO A MESMA MENSAGEM E MANTENDO FIXADO) ──
+    live_html = build_report_html(
+        report_date=current_date,
+        accounts_stats=today_accounts,
+        event_label=event_label,
+        is_final=False,
+        updated_time_brt=time_hm,
+    )
+
+    existing_live_id = (
+        int(daily_report["message_id"])
+        if daily_report.get("date") == current_date and daily_report.get("message_id")
+        else None
+    )
+
+    live_msg_id, created_new_report = telegram_edit_or_send_text(
+        bot_token=bot_token,
+        chat_id=chat_id,
+        html_text=live_html,
+        existing_message_id=existing_live_id,
+        topic_id=topic_id,
+    )
+
+    pinned_ok = bool(daily_report.get("pinned"))
+    if created_new_report or not pinned_ok:
+        pinned_ok = telegram_pin_message(bot_token=bot_token, chat_id=chat_id, message_id=live_msg_id)
+
+    tg_state["daily_report"] = {
+        "date": current_date,
+        "message_id": live_msg_id,
+        "pinned": pinned_ok,
+        "finalized": False,
+        "updated_at_brt": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "last_snapshot": today_accounts,
+    }
+    save_json(TELEGRAM_STATE_PATH, tg_state)
+    print(
+        f"[Telegram] Placar Ao Vivo ({current_date}) {'CRIADO e FIXADO' if created_new_report else 'EDITADO in-place'} "
+        f"(msg_id={live_msg_id})!"
+    )
+
+    # ── 3. LINKS POR CONTA (NÃO FIXAR — SEMPRE EDITAR AS MENSAGENS EXISTENTES IN-PLACE) ──
+    links_messages: Dict[str, Any] = tg_state.setdefault("links_messages", {})
 
     for idx, res in enumerate(results):
+        label = res["label"]
         file_path: Path = res["output_file"]
         raw_links = file_path.read_text(encoding="utf-8").strip()
-        badge = badges[idx % len(badges)]
+        badge = ACCOUNT_BADGES[idx % len(ACCOUNT_BADGES)]
+        label_esc = html.escape(label)
         email_esc = html.escape(res["email"])
         event_esc = html.escape(event_label)
 
+        acc_stats = res["today_stats"]
+        acc_sym = str(acc_stats.get("currency_symbol") or "R$")
+        rev_str = fmt_brl(float(acc_stats.get("revenue_brl") or 0.0), acc_sym)
+        acc_pct = fmt_pct(int(acc_stats.get("paid_clicks") or 0), int(acc_stats.get("visitors") or 0))
+
+        acc_msg_state = links_messages.get(label) or {}
+        existing_doc_id = acc_msg_state.get("doc_message_id")
+        existing_text_id = acc_msg_state.get("text_message_id")
+
         caption = (
-            f"<b>{badge} — {email_esc}</b>\n"
+            f"<b>{badge} — {label_esc}</b> (<code>{email_esc}</code>)\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"💰 <b>Hoje:</b> <code>{rev_str}</code>   |   🎯 <b>Aceitos:</b> <code>{acc_pct}</code>\n"
             f"💎 <b>Premium:</b> {res['premium_picked']}   |   🎲 <b>Normais:</b> {res['normal_picked']}\n"
             f"📡 <b>Radar:</b> {event_esc}\n"
-            f"🕒 <b>Horário:</b> {ts} BRT"
+            f"🕒 <b>Atualizado:</b> {ts_short} BRT"
         )
-        doc_msg_id = telegram_send_document(
+        doc_msg_id, doc_created = telegram_edit_or_send_document(
             bot_token=bot_token,
             chat_id=chat_id,
             file_path=file_path,
             caption=caption,
+            existing_message_id=int(existing_doc_id) if existing_doc_id else None,
             topic_id=topic_id,
         )
 
-        # Caixa <pre> no Telegram habilita botao nativo de COPIAR EM 1 CLIQUE apenas os links puros!
         copy_html = (
-            f"<b>{badge} ({email_esc})</b> — 👇 <i>Clique no ícone de copiar do quadro:</i>\n"
+            f"<b>{badge} ({label_esc})</b> • 🔄 <code>{ts_short} BRT</code>\n"
+            f"👇 <i>Clique no ícone do quadro para copiar os 10 links:</i>\n"
             f"<pre>{html.escape(raw_links)}</pre>"
         )
-        telegram_send_copyable_text(
+        text_msg_id, txt_created = telegram_edit_or_send_text(
             bot_token=bot_token,
             chat_id=chat_id,
             html_text=copy_html,
+            existing_message_id=int(existing_text_id) if existing_text_id else None,
             topic_id=topic_id,
             reply_to_message_id=doc_msg_id,
         )
-        print(f"[Telegram] Enviado {file_path.name} + bloco 1-clique para chat {chat_id} (topico={topic_id})!")
+
+        links_messages[label] = {
+            "doc_message_id": doc_msg_id,
+            "text_message_id": text_msg_id,
+            "updated_at_brt": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        save_json(TELEGRAM_STATE_PATH, tg_state)
+        print(
+            f"[Telegram] Links [{label}]: doc={doc_msg_id} ({'novo' if doc_created else 'editado'}), "
+            f"bloco={text_msg_id} ({'novo' if txt_created else 'editado'})"
+        )
 
 
 def main() -> int:
@@ -580,7 +1223,7 @@ def main() -> int:
             browser.close()
 
     event_label = update_premium_tracker(results)
-    send_results_to_telegram(results, event_label)
+    sync_telegram_dashboard_and_links(results, event_label)
     print("Todas as contas foram processadas com sucesso!")
     return 0
 

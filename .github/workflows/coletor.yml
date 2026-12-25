@@ -2,8 +2,10 @@ name: Coletor de Links SharesForYou (1 em 1h)
 
 on:
   schedule:
-    # Roda de 1 em 1 hora (minuto 05 evita fila congestionada do minuto 00 no GitHub)
+    # Roda de 1 em 1 hora (inclui 00:05 BRT = 03:05 UTC para fechar Relatório Final e abrir novo dia)
     - cron: "5 * * * *"
+    # Captura pré-meia-noite (23:55 BRT = 02:55 UTC) antes do reset das 00:00 BRT
+    - cron: "55 2 * * *"
   workflow_dispatch:
 
 permissions:
@@ -36,7 +38,10 @@ jobs:
           pip install -r requirements.txt
           python -m playwright install --with-deps chromium
 
-      - name: Executar coletor nas 3 contas
+      - name: Sincronizar estado mais recente do repositório
+        run: git pull --rebase origin main
+
+      - name: Executar coletor e placar ao vivo nas contas
         env:
           ACC1_LABEL: robsonvitapm67
           ACC1_EMAIL: ${{ secrets.ACC1_EMAIL }}
@@ -61,7 +66,7 @@ jobs:
             RELATORIO_PREMIUM.md
           retention-days: 7
 
-      - name: Salvar listas atualizadas e radar Premium no repositório
+      - name: Salvar listas atualizadas, estado Telegram e radar Premium
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -70,7 +75,7 @@ jobs:
             echo "Nenhuma alteração para commitar."
           else
             DATA_BRT=$(TZ="America/Sao_Paulo" date +"%d/%m/%Y %H:%M")
-            git commit -m "chore(links): atualizar listas e radar premium (${DATA_BRT} BRT)"
+            git commit -m "chore(links): atualizar placar, listas e estado (${DATA_BRT} BRT)"
             git pull --rebase origin main
             git push origin main
           fi
