@@ -4,7 +4,7 @@
     "message_id": 270,
     "pinned": true,
     "finalized": false,
-    "updated_at_brt": "2026-12-25 12:58:20",
+    "updated_at_brt": "2026-12-25 13:00:16",
     "last_snapshot": [
       {
         "date": "2026-12-25",
@@ -12,15 +12,15 @@
         "nickname": "🔱 RVS 🔱",
         "currency_symbol": "R$",
         "currency_rate": 5.6485,
-        "online": 328,
-        "revenue_brl": 101.33,
-        "visitors": 14644,
-        "left": 6490,
-        "valid": 8154,
-        "paid_clicks": 8154,
-        "accept_pct_num": 55.68,
+        "online": 337,
+        "revenue_brl": 101.94,
+        "visitors": 14723,
+        "left": 6520,
+        "valid": 8203,
+        "paid_clicks": 8203,
+        "accept_pct_num": 55.72,
         "paid_of_valid_pct": 100,
-        "month_brl": 938.39,
+        "month_brl": 939.05,
         "balance_brl": 0.0
       },
       {
@@ -29,15 +29,15 @@
         "nickname": "👇 debaixomemamou 👇",
         "currency_symbol": "R$",
         "currency_rate": 5.6485,
-        "online": 182,
-        "revenue_brl": 84.15,
-        "visitors": 23999,
-        "left": 17227,
-        "valid": 6772,
-        "paid_clicks": 6772,
-        "accept_pct_num": 28.22,
+        "online": 178,
+        "revenue_brl": 84.43,
+        "visitors": 24068,
+        "left": 17274,
+        "valid": 6794,
+        "paid_clicks": 6794,
+        "accept_pct_num": 28.23,
         "paid_of_valid_pct": 100,
-        "month_brl": 118.56,
+        "month_brl": 118.84,
         "balance_brl": 34.4
       },
       {
@@ -63,17 +63,17 @@
     "robsonvitapm67": {
       "doc_message_id": 272,
       "text_message_id": 273,
-      "updated_at_brt": "2026-12-25 12:58:20"
+      "updated_at_brt": "2026-12-25 13:00:16"
     },
     "agenciaaguiacontact": {
       "doc_message_id": 274,
       "text_message_id": 275,
-      "updated_at_brt": "2026-12-25 12:58:20"
+      "updated_at_brt": "2026-12-25 13:00:16"
     },
     "graziellesales2020": {
       "doc_message_id": 276,
       "text_message_id": 277,
-      "updated_at_brt": "2026-12-25 12:58:20"
+      "updated_at_brt": "2026-12-25 13:00:16"
     }
   }
 }
