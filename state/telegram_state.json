@@ -4,7 +4,7 @@
     "message_id": 294,
     "pinned": true,
     "finalized": false,
-    "updated_at_brt": "2026-12-26 03:55:15",
+    "updated_at_brt": "2026-12-26 04:00:55",
     "last_snapshot": [
       {
         "date": "2026-12-26",
@@ -12,15 +12,15 @@
         "nickname": "🔱 RVS 🔱",
         "currency_symbol": "R$",
         "currency_rate": 5.6482,
-        "online": 107,
-        "revenue_brl": 38.2,
-        "visitors": 4999,
-        "left": 1925,
-        "valid": 3074,
-        "paid_clicks": 3074,
-        "accept_pct_num": 61.49,
+        "online": 112,
+        "revenue_brl": 38.74,
+        "visitors": 5089,
+        "left": 1971,
+        "valid": 3118,
+        "paid_clicks": 3118,
+        "accept_pct_num": 61.27,
         "paid_of_valid_pct": 100,
-        "month_brl": 1136.15,
+        "month_brl": 1136.67,
         "balance_brl": 0.0
       },
       {
@@ -29,15 +29,15 @@
         "nickname": "👇 debaixomemamou 👇",
         "currency_symbol": "R$",
         "currency_rate": 5.6482,
-        "online": 125,
-        "revenue_brl": 32.05,
-        "visitors": 7477,
-        "left": 4898,
-        "valid": 2579,
-        "paid_clicks": 2579,
-        "accept_pct_num": 34.49,
+        "online": 132,
+        "revenue_brl": 32.9,
+        "visitors": 7655,
+        "left": 5007,
+        "valid": 2648,
+        "paid_clicks": 2648,
+        "accept_pct_num": 34.59,
         "paid_of_valid_pct": 100,
-        "month_brl": 247.6,
+        "month_brl": 248.46,
         "balance_brl": 0.0
       },
       {
@@ -46,15 +46,15 @@
         "nickname": "Papaleguas",
         "currency_symbol": "R$",
         "currency_rate": 5.6482,
-        "online": 113,
-        "revenue_brl": 41.01,
-        "visitors": 9244,
-        "left": 5944,
-        "valid": 3300,
-        "paid_clicks": 3300,
-        "accept_pct_num": 35.7,
+        "online": 110,
+        "revenue_brl": 41.58,
+        "visitors": 9409,
+        "left": 6063,
+        "valid": 3346,
+        "paid_clicks": 3346,
+        "accept_pct_num": 35.56,
         "paid_of_valid_pct": 100,
-        "month_brl": 101.2,
+        "month_brl": 101.77,
         "balance_brl": 60.21
       }
     ]
@@ -63,21 +63,21 @@
     "robsonvitapm67": {
       "doc_message_id": 283,
       "text_message_id": 284,
-      "updated_at_brt": "2026-12-26 03:01:02"
+      "updated_at_brt": "2026-12-26 04:00:55"
     },
     "agenciaaguiacontact": {
       "doc_message_id": 285,
       "text_message_id": 286,
-      "updated_at_brt": "2026-12-26 03:01:02"
+      "updated_at_brt": "2026-12-26 04:00:55"
     },
     "graziellesales2020": {
       "doc_message_id": 287,
       "text_message_id": 288,
-      "updated_at_brt": "2026-12-26 03:01:02"
+      "updated_at_brt": "2026-12-26 04:00:55"
     }
   },
-  "last_links_hour_brt": "2026-12-26 03",
-  "last_links_updated_at_brt": "2026-12-26 03:01:02",
+  "last_links_hour_brt": "2026-12-26 04",
+  "last_links_updated_at_brt": "2026-12-26 04:00:55",
   "links_date": "2026-12-26",
   "layout_version": 4
 }
