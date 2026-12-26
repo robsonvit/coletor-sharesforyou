@@ -23,7 +23,7 @@ TOTAL_LINKS = 10
 NORMAL_PAGES_TO_FETCH = 8  # 8 paginas x 16 = ate 128 noticias para sorteio amplo sem vicio de fila
 SEEN_HISTORY_MAX_IDS = 300 # Historico amplo para identificar noticias inedita vs ja pegas
 TRACKER_MAX_ROWS = 96      # Ultimas 96 execucoes (~4 dias de monitoramento hora a hora)
-TELEGRAM_LAYOUT_VERSION = 3
+TELEGRAM_LAYOUT_VERSION = 4
 
 BRT = timezone(timedelta(hours=-3))
 ROOT_DIR = Path(__file__).resolve().parent
@@ -32,26 +32,10 @@ TELEGRAM_STATE_PATH = STATE_DIR / "telegram_state.json"
 DAILY_HISTORY_PATH = STATE_DIR / "daily_reports_history.json"
 
 ACCOUNT_ICONS = ["🟦", "🟧", "🟩", "🟪", "🟨", "🟥", "🟫", "⬛", "⬜", "🔷"]
-ACCOUNT_ACCENT_COLORS = [
-    "#3b82f6",  # azul
-    "#f97316",  # laranja
-    "#22c55e",  # verde
-    "#a855f7",  # roxo
-    "#eab308",  # amarelo
-    "#ef4444",  # vermelho
-    "#b45309",  # marrom
-    "#64748b",  # cinza
-    "#e2e8f0",  # branco
-    "#06b6d4",  # ciano
-]
-SVG_ARROW_UP = (
-    '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" style="vertical-align:-3px">'
-    '<path d="M12 4L20 14H15V20H9V14H4L12 4Z" fill="#22c55e"/></svg>'
-)
-SVG_ARROW_DOWN = (
-    '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" style="vertical-align:-3px">'
-    '<path d="M12 20L4 10H9V4H15V10H20L12 20Z" fill="#ef4444"/></svg>'
-)
+SEPARATOR_LINE = "─" * 25
+FULLWIDTH_MAP = str.maketrans("0123456789.,R$", "０１２３４５６７８９．，Ｒ＄")
+ARROW_UP = "🟢▲"
+ARROW_DOWN = "🔻"
 
 
 def now_brt() -> datetime:
@@ -67,6 +51,10 @@ def fmt_num_br(value: float) -> str:
     return f"{float(value):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+def fmt_fullwidth_brl(value: float, symbol: str = "R$") -> str:
+    return fmt_brl(value, symbol).translate(FULLWIDTH_MAP)
+
+
 def fmt_delta_paren(delta: float) -> str:
     rounded = round(float(delta), 2)
     if rounded < 0:
@@ -74,15 +62,15 @@ def fmt_delta_paren(delta: float) -> str:
     return f"(+{fmt_num_br(rounded)})"
 
 
-def fmt_trend_svg(curr_val: float, prev_val: Optional[float], decimals: int = 2) -> str:
+def fmt_trend_arrow(curr_val: float, prev_val: Optional[float], decimals: int = 2) -> str:
     if prev_val is None:
         return ""
     c = round(float(curr_val), decimals)
     p = round(float(prev_val), decimals)
     if c > p:
-        return SVG_ARROW_UP
+        return f" {ARROW_UP}"
     if c < p:
-        return SVG_ARROW_DOWN
+        return f" {ARROW_DOWN}"
     return ""
 
 
@@ -1184,7 +1172,7 @@ def reconcile_closed_day_stats(
     return closed_accounts
 
 
-def build_report_card_html_and_caption(
+def build_report_html(
     report_date: str,
     accounts_stats: List[Dict[str, Any]],
     event_label: str,
@@ -1192,7 +1180,7 @@ def build_report_card_html_and_caption(
     updated_time_brt: str,
     next_scan_time_brt: str = "",
     prev_snapshot_accounts: Optional[List[Dict[str, Any]]] = None,
-) -> Tuple[str, str]:
+) -> str:
     date_br = fmt_date_br(report_date)
     date_dm = date_br[:5]
     symbol = str((accounts_stats[0].get("currency_symbol") if accounts_stats else "R$") or "R$")
@@ -1215,308 +1203,76 @@ def build_report_card_html_and_caption(
         p_vis = sum(int(a.get("visitors") or 0) for a in prev_snapshot_accounts)
         prev_total_pct = (p_paid / p_vis * 100.0) if p_vis > 0 else 0.0
 
-    rev_delta = (total_rev - prev_total_rev) if prev_total_rev is not None else total_rev
-    delta_str = fmt_delta_paren(rev_delta)
-    total_pct_svg = "" if is_final else fmt_trend_svg(curr_total_pct, prev_total_pct, decimals=2)
+    big_total_str = html.escape(fmt_fullwidth_brl(total_rev, symbol))
+    lines: List[str] = []
 
     if is_final:
-        pill_html = f'<div class="live-pill final">FECHAMENTO • {html.escape(date_dm)}</div>'
-        tag_text = "TOTAL FECHADO"
-        delta_html = ""
-        metric1_html = (
-            '<div class="metric"><span class="m-label">Cliques Pagos</span>'
-            f'<span class="m-val">{fmt_int(total_paid)}</span></div>'
+        lines.extend(
+            [
+                f"🏁 <b>FECHAMENTO • {date_dm}</b>",
+                "<blockquote>"
+                "🏆 <b>TOTAL FECHADO</b>\n"
+                f"🔥 <b>{big_total_str}</b>"
+                "</blockquote>",
+                f"🎯 <b>{fmt_pct(total_paid, total_visitors)}</b> aceitos ({fmt_int(total_paid)}/{fmt_int(total_visitors)})",
+                f"🏦 Disponível: <b>{fmt_brl(total_balance, symbol)}</b>  •  📅 Mês: <b>{fmt_brl(total_month, symbol)}</b>",
+                SEPARATOR_LINE,
+                "",
+            ]
         )
-        footer_left = f'DIA <strong>{html.escape(date_dm)}</strong> ENCERRADO'
-        caption = f"🏁 <b>FECHAMENTO • {html.escape(date_dm)}</b> — <b>{html.escape(fmt_brl(total_rev, symbol))}</b>"
     else:
-        pill_html = f'<div class="live-pill"><span class="dot"></span> AO VIVO • {html.escape(updated_time_brt)} • {html.escape(date_dm)}</div>'
-        tag_text = "TOTAL HOJE"
-        delta_cls = "delta neg" if round(rev_delta, 2) < 0 else "delta"
-        delta_html = f'<span class="{delta_cls}">{html.escape(delta_str)}</span>'
-        metric1_html = (
-            '<div class="metric"><span class="m-label">Ao vivo</span>'
-            f'<span class="m-val green">● {fmt_int(total_online)}</span></div>'
-        )
-        footer_left = f'PRÓXIMA VARREDURA <strong>{html.escape(next_scan_time_brt)}</strong>'
-        caption = (
-            f"💰 <b>AO VIVO • {html.escape(updated_time_brt)}</b> — "
-            f"<b>{html.escape(fmt_brl(total_rev, symbol))}</b> <code>{html.escape(delta_str)}</code> • "
-            f"📡 Próx: <code>{html.escape(next_scan_time_brt)}</code>"
+        rev_delta = (total_rev - prev_total_rev) if prev_total_rev is not None else total_rev
+        delta_str = fmt_delta_paren(rev_delta)
+        total_pct_arrow = fmt_trend_arrow(curr_total_pct, prev_total_pct, decimals=2)
+
+        lines.extend(
+            [
+                f"💰 <b>AO VIVO • {updated_time_brt} • {date_dm}</b>",
+                "<blockquote>"
+                "💵 <b>TOTAL HOJE</b>\n"
+                f"🔥 <b>{big_total_str}</b>  <code>{delta_str}</code>"
+                "</blockquote>",
+                f"🟢 <b>{fmt_int(total_online)}</b> ao vivo  •  🎯 <b>{fmt_pct(total_paid, total_visitors)}</b> aceitos{total_pct_arrow}",
+                f"🏦 Disponível: <b>{fmt_brl(total_balance, symbol)}</b>  •  📅 Mês: <b>{fmt_brl(total_month, symbol)}</b>",
+                SEPARATOR_LINE,
+                "",
+            ]
         )
 
-    prem_active = "ATIVO" in event_label.upper() and "DESATIV" not in event_label.upper()
-    footer_right = html.escape(event_label) if prem_active else "SHARESFORYOU"
-
-    acc_rows: List[str] = []
     for idx, acc in enumerate(accounts_stats):
-        accent = ACCOUNT_ACCENT_COLORS[idx % len(ACCOUNT_ACCENT_COLORS)]
+        icon = ACCOUNT_ICONS[idx % len(ACCOUNT_ICONS)]
         raw_label = str(acc.get("label") or f"conta{idx+1}")
         label_esc = html.escape(raw_label)
         acc_sym = str(acc.get("currency_symbol") or symbol)
         curr_acc_rev = float(acc.get("revenue_brl") or 0.0)
-        rev_str = html.escape(fmt_brl(curr_acc_rev, acc_sym))
+        rev_str = fmt_brl(curr_acc_rev, acc_sym)
         paid = int(acc.get("paid_clicks") or 0)
         visitors = int(acc.get("visitors") or 0)
         online = int(acc.get("online") or 0)
         acc_pct_str = fmt_pct(paid, visitors)
 
-        acc_svg = ""
+        acc_arrow = ""
         if not is_final and raw_label in prev_by_label:
             prev_acc_rev = float(prev_by_label[raw_label].get("revenue_brl") or 0.0)
-            acc_svg = fmt_trend_svg(curr_acc_rev, prev_acc_rev, decimals=2)
+            acc_arrow = fmt_trend_arrow(curr_acc_rev, prev_acc_rev, decimals=2)
 
+        lines.append(f"{icon} <b>{label_esc}</b>  —  <b>{rev_str}</b>{acc_arrow}")
         if is_final:
-            sub_html = f"<b>{acc_pct_str}</b> aceitos  •  {fmt_int(paid)}/{fmt_int(visitors)}"
+            lines.append(f"🎯 {acc_pct_str} ({fmt_int(paid)}/{fmt_int(visitors)})")
         else:
-            sub_html = f"<b>{fmt_int(online)}</b> ao vivo  •  <b>{acc_pct_str}</b> ({fmt_int(paid)}/{fmt_int(visitors)})"
+            lines.append(f"🟢 {fmt_int(online)} ao vivo  •  🎯 {acc_pct_str} ({fmt_int(paid)}/{fmt_int(visitors)})")
+        lines.append(SEPARATOR_LINE)
 
-        acc_rows.append(
-            f'<div class="acc" style="border-left-color:{accent}">'
-            f'  <div class="acc-left">'
-            f'    <div class="acc-name">{label_esc}</div>'
-            f'    <div class="acc-sub">{sub_html}</div>'
-            f'  </div>'
-            f'  <div class="acc-rev">{rev_str} {acc_svg}</div>'
-            f'</div>'
-        )
+    lines.append("")
+    if is_final:
+        lines.append(f"✅ <i>Dia {date_dm} encerrado</i>")
+    else:
+        footer = f"📡 - <b>PROXIMA VARREDURA {next_scan_time_brt}</b>"
+        if "ATIVO" in event_label.upper() and "DESATIV" not in event_label.upper():
+            footer += f"  •  {html.escape(event_label)}"
+        lines.append(footer)
 
-    card_html = f"""<!DOCTYPE html>
-<html>
-<head>
-<meta charset="utf-8">
-<style>
-  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-  body {{
-    width: 780px;
-    background: #070b14;
-    font-family: 'Inter', 'Segoe UI', 'Liberation Sans', 'DejaVu Sans', system-ui, -apple-system, sans-serif;
-    color: #f8fafc;
-    padding: 20px;
-  }}
-  .panel {{
-    width: 740px;
-    border-radius: 24px;
-    background: linear-gradient(160deg, #0f172a 0%, #0b1120 65%, #071e19 100%);
-    border: 1.5px solid rgba(52, 211, 153, 0.28);
-    box-shadow: 0 20px 50px rgba(0,0,0,0.55);
-    padding: 26px 30px 22px 30px;
-  }}
-  .panel.final {{
-    border-color: rgba(251, 191, 36, 0.38);
-    background: linear-gradient(160deg, #0f172a 0%, #0b1120 65%, #1e1807 100%);
-  }}
-  .top {{
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 18px;
-  }}
-  .live-pill {{
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    background: rgba(16, 185, 129, 0.14);
-    border: 1px solid rgba(52, 211, 153, 0.38);
-    padding: 7px 16px;
-    border-radius: 999px;
-    font-size: 18px;
-    font-weight: 800;
-    letter-spacing: 0.5px;
-    color: #6ee7b7;
-  }}
-  .live-pill.final {{
-    background: rgba(251, 191, 36, 0.14);
-    border-color: rgba(251, 191, 36, 0.45);
-    color: #fde68a;
-  }}
-  .dot {{
-    width: 11px;
-    height: 11px;
-    border-radius: 50%;
-    background: #10b981;
-    box-shadow: 0 0 10px #10b981;
-  }}
-  .tag {{
-    font-size: 16px;
-    font-weight: 800;
-    letter-spacing: 2px;
-    color: #94a3b8;
-  }}
-  .hero {{
-    display: flex;
-    align-items: baseline;
-    gap: 16px;
-    padding-bottom: 20px;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.18);
-  }}
-  .currency {{
-    font-size: 40px;
-    font-weight: 800;
-    color: #34d399;
-  }}
-  .amount {{
-    font-size: 84px;
-    font-weight: 900;
-    letter-spacing: -2px;
-    line-height: 1;
-    color: #ffffff;
-  }}
-  .delta {{
-    display: inline-flex;
-    align-items: center;
-    background: rgba(34, 197, 94, 0.16);
-    border: 1px solid rgba(34, 197, 94, 0.45);
-    color: #4ade80;
-    font-size: 26px;
-    font-weight: 800;
-    padding: 7px 16px;
-    border-radius: 12px;
-    transform: translateY(-8px);
-  }}
-  .delta.neg {{
-    background: rgba(239, 68, 68, 0.16);
-    border-color: rgba(239, 68, 68, 0.45);
-    color: #f87171;
-  }}
-  .summary {{
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
-    padding: 18px 0;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.18);
-  }}
-  .metric {{
-    background: rgba(15, 23, 42, 0.72);
-    border: 1px solid rgba(148, 163, 184, 0.14);
-    border-radius: 14px;
-    padding: 12px 16px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-  }}
-  .m-label {{
-    font-size: 16px;
-    color: #94a3b8;
-    font-weight: 600;
-  }}
-  .m-val {{
-    font-size: 21px;
-    font-weight: 800;
-    color: #f1f5f9;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }}
-  .m-val.green {{ color: #4ade80; }}
-  .accounts {{
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 18px 0;
-  }}
-  .acc {{
-    background: rgba(15, 23, 42, 0.65);
-    border: 1px solid rgba(148, 163, 184, 0.14);
-    border-left: 5px solid #3b82f6;
-    border-radius: 14px;
-    padding: 13px 18px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-  }}
-  .acc-left {{
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }}
-  .acc-name {{
-    font-size: 21px;
-    font-weight: 800;
-    color: #f8fafc;
-  }}
-  .acc-sub {{
-    font-size: 16px;
-    color: #94a3b8;
-    font-weight: 600;
-  }}
-  .acc-sub b {{ color: #e2e8f0; }}
-  .acc-rev {{
-    font-size: 26px;
-    font-weight: 900;
-    color: #ffffff;
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-  }}
-  .footer {{
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding-top: 14px;
-    border-top: 1px solid rgba(148, 163, 184, 0.16);
-    font-size: 16px;
-    font-weight: 700;
-    color: #94a3b8;
-    letter-spacing: 0.5px;
-  }}
-  .footer strong {{ color: #38bdf8; }}
-</style>
-</head>
-<body>
-  <div class="panel{' final' if is_final else ''}">
-    <div class="top">
-      {pill_html}
-      <div class="tag">{tag_text}</div>
-    </div>
-
-    <div class="hero">
-      <span class="currency">{html.escape(symbol)}</span>
-      <span class="amount">{html.escape(fmt_num_br(total_rev))}</span>
-      {delta_html}
-    </div>
-
-    <div class="summary">
-      {metric1_html}
-      <div class="metric">
-        <span class="m-label">Aceitos</span>
-        <span class="m-val">{fmt_pct(total_paid, total_visitors)} {total_pct_svg}</span>
-      </div>
-      <div class="metric">
-        <span class="m-label">Disponível</span>
-        <span class="m-val">{html.escape(fmt_brl(total_balance, symbol))}</span>
-      </div>
-      <div class="metric">
-        <span class="m-label">Mês</span>
-        <span class="m-val">{html.escape(fmt_brl(total_month, symbol))}</span>
-      </div>
-    </div>
-
-    <div class="accounts">
-      {''.join(acc_rows)}
-    </div>
-
-    <div class="footer">
-      <span>{footer_left}</span>
-      <span>{footer_right}</span>
-    </div>
-  </div>
-</body>
-</html>"""
-    return card_html, caption
-
-
-def render_report_card_png(browser: Browser, card_html: str) -> bytes:
-    context = browser.new_context(viewport={"width": 780, "height": 900}, device_scale_factor=2)
-    try:
-        page = context.new_page()
-        page.set_content(card_html, wait_until="load")
-        box = page.locator("body").bounding_box()
-        if box and box.get("height"):
-            page.set_viewport_size({"width": 780, "height": max(300, int(box["height"]) + 1)})
-        return page.screenshot(type="png")
-    finally:
-        context.close()
+    return "\n".join(lines)
 
 
 def archive_daily_report(date_str: str, closed_accounts: List[Dict[str, Any]], message_id: Optional[int]) -> None:
@@ -1591,19 +1347,17 @@ def sync_telegram_dashboard_and_links(
             last_snapshot_accounts=daily_report.get("last_snapshot") or [],
             results=results,
         )
-        final_card_html, final_caption = build_report_card_html_and_caption(
+        final_html = build_report_html(
             report_date=prev_date,
             accounts_stats=closed_accounts,
             event_label=event_label,
             is_final=True,
             updated_time_brt="23:59",
         )
-        final_png = render_report_card_png(browser=browser, card_html=final_card_html)
-        final_msg_id, _ = telegram_edit_or_send_photo(
+        final_msg_id, _ = telegram_edit_or_send_text(
             bot_token=bot_token,
             chat_id=chat_id,
-            photo_bytes=final_png,
-            caption=final_caption,
+            html_text=final_html,
             existing_message_id=int(prev_msg_id) if prev_msg_id else None,
             topic_id=topic_id,
         )
@@ -1730,7 +1484,7 @@ def sync_telegram_dashboard_and_links(
         telegram_delete_message(bot_token=bot_token, chat_id=chat_id, message_id=existing_live_id)
         existing_live_id = None
 
-    live_card_html, live_caption = build_report_card_html_and_caption(
+    live_html = build_report_html(
         report_date=current_date,
         accounts_stats=today_accounts,
         event_label=event_label,
@@ -1739,13 +1493,11 @@ def sync_telegram_dashboard_and_links(
         next_scan_time_brt=next_scan_hm,
         prev_snapshot_accounts=preserved_snapshot,
     )
-    live_png = render_report_card_png(browser=browser, card_html=live_card_html)
 
-    live_msg_id, created_new_report = telegram_edit_or_send_photo(
+    live_msg_id, created_new_report = telegram_edit_or_send_text(
         bot_token=bot_token,
         chat_id=chat_id,
-        photo_bytes=live_png,
-        caption=live_caption,
+        html_text=live_html,
         existing_message_id=existing_live_id,
         topic_id=topic_id,
     )
@@ -1765,8 +1517,8 @@ def sync_telegram_dashboard_and_links(
     }
     save_json(TELEGRAM_STATE_PATH, tg_state)
     print(
-        f"[Telegram] Card Placar Ao Vivo ({current_date}) {'CRIADO NO RODAPÉ e FIXADO' if created_new_report else 'EDITADO in-place'} "
-        f"(msg_id={live_msg_id}, png={len(live_png)} bytes)!"
+        f"[Telegram] Placar Texto Ao Vivo ({current_date}) {'CRIADO NO RODAPÉ e FIXADO' if created_new_report else 'EDITADO in-place'} "
+        f"(msg_id={live_msg_id})!"
     )
 
 
