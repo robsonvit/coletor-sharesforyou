@@ -4,6 +4,12 @@
   "deactivation_events": [],
   "runs": [
     {
+      "ts_brt": "26/12/2026 06:00",
+      "premium_count": 0,
+      "event": "🌙 DESATIVADO (0 Premium)",
+      "titles": []
+    },
+    {
       "ts_brt": "26/12/2026 05:01",
       "premium_count": 0,
       "event": "🌙 DESATIVADO (0 Premium)",
