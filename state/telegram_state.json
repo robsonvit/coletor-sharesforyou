@@ -1,10 +1,10 @@
 {
   "daily_report": {
     "date": "2026-12-26",
-    "message_id": 292,
+    "message_id": 294,
     "pinned": true,
     "finalized": false,
-    "updated_at_brt": "2026-12-26 01:40:17",
+    "updated_at_brt": "2026-12-26 01:45:17",
     "last_snapshot": [
       {
         "date": "2026-12-26",
@@ -12,15 +12,15 @@
         "nickname": "🔱 RVS 🔱",
         "currency_symbol": "R$",
         "currency_rate": 5.6482,
-        "online": 92,
-        "revenue_brl": 20.28,
-        "visitors": 2250,
-        "left": 618,
-        "valid": 1632,
-        "paid_clicks": 1632,
-        "accept_pct_num": 72.53,
+        "online": 104,
+        "revenue_brl": 20.84,
+        "visitors": 2303,
+        "left": 626,
+        "valid": 1677,
+        "paid_clicks": 1677,
+        "accept_pct_num": 72.82,
         "paid_of_valid_pct": 100,
-        "month_brl": 1118.23,
+        "month_brl": 1118.79,
         "balance_brl": 0.0
       },
       {
@@ -29,15 +29,15 @@
         "nickname": "👇 debaixomemamou 👇",
         "currency_symbol": "R$",
         "currency_rate": 5.6482,
-        "online": 142,
-        "revenue_brl": 14.04,
-        "visitors": 3352,
-        "left": 2222,
-        "valid": 1130,
-        "paid_clicks": 1130,
-        "accept_pct_num": 33.71,
+        "online": 150,
+        "revenue_brl": 14.86,
+        "visitors": 3506,
+        "left": 2310,
+        "valid": 1196,
+        "paid_clicks": 1196,
+        "accept_pct_num": 34.11,
         "paid_of_valid_pct": 100,
-        "month_brl": 229.6,
+        "month_brl": 230.42,
         "balance_brl": 0.0
       },
       {
@@ -46,15 +46,15 @@
         "nickname": "Papaleguas",
         "currency_symbol": "R$",
         "currency_rate": 5.6482,
-        "online": 220,
-        "revenue_brl": 20.53,
-        "visitors": 4985,
-        "left": 3333,
-        "valid": 1652,
-        "paid_clicks": 1652,
-        "accept_pct_num": 33.14,
+        "online": 208,
+        "revenue_brl": 21.6,
+        "visitors": 5213,
+        "left": 3475,
+        "valid": 1738,
+        "paid_clicks": 1738,
+        "accept_pct_num": 33.34,
         "paid_of_valid_pct": 100,
-        "month_brl": 80.72,
+        "month_brl": 81.79,
         "balance_brl": 60.21
       }
     ]
@@ -79,5 +79,5 @@
   "last_links_hour_brt": "2026-12-26 01",
   "last_links_updated_at_brt": "2026-12-26 01:00:58",
   "links_date": "2026-12-26",
-  "layout_version": 3
+  "layout_version": 4
 }
