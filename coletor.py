@@ -34,7 +34,7 @@ DAILY_HISTORY_PATH = STATE_DIR / "daily_reports_history.json"
 ACCOUNT_ICONS = ["🟦", "🟧", "🟩", "🟪", "🟨", "🟥", "🟫", "⬛", "⬜", "🔷"]
 SEPARATOR_LINE = "─" * 25
 FULLWIDTH_MAP = str.maketrans("0123456789.,R$", "０１２３４５６７８９．，Ｒ＄")
-ARROW_UP = "🟢▲"
+ARROW_UP = "▲"
 ARROW_DOWN = "🔻"
 
 
