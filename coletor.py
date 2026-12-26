@@ -20,9 +20,10 @@ COUNTING_URL = f"{BASE_URL}/painel/contagem"
 SHARE_URL = f"{BASE_URL}/painel/compartilhar"
 
 TOTAL_LINKS = 10
-NORMAL_PAGES_TO_FETCH = 4  # 4 paginas x 16 = ate 64 noticias recentes para sorteio aleatorio
-HISTORY_MAX_IDS = 45       # Evita repetir as mesmas normais nas horas seguintes
+NORMAL_PAGES_TO_FETCH = 8  # 8 paginas x 16 = ate 128 noticias para sorteio amplo sem vicio de fila
+SEEN_HISTORY_MAX_IDS = 300 # Historico amplo para identificar noticias inedita vs ja pegas
 TRACKER_MAX_ROWS = 96      # Ultimas 96 execucoes (~4 dias de monitoramento hora a hora)
+TELEGRAM_LAYOUT_VERSION = 2
 
 BRT = timezone(timedelta(hours=-3))
 ROOT_DIR = Path(__file__).resolve().parent
@@ -31,19 +32,21 @@ TELEGRAM_STATE_PATH = STATE_DIR / "telegram_state.json"
 DAILY_HISTORY_PATH = STATE_DIR / "daily_reports_history.json"
 
 ACCOUNT_ICONS = ["🟦", "🟧", "🟩", "🟪", "🟨", "🟥", "🟫", "⬛", "⬜", "🔷"]
-
-ACCOUNT_BADGES = [
-    "🟦 CONTA 1",
-    "🟧 CONTA 2",
-    "🟩 CONTA 3",
-    "🟪 CONTA 4",
-    "🟨 CONTA 5",
-    "🟥 CONTA 6",
-    "🟫 CONTA 7",
-    "⬛ CONTA 8",
-    "⬜ CONTA 9",
-    "🔷 CONTA 10",
-]
+SEPARATOR_LINE = "─" * 25
+BLUE_DIGITS = {
+    "0": "0️⃣",
+    "1": "1️⃣",
+    "2": "2️⃣",
+    "3": "3️⃣",
+    "4": "4️⃣",
+    "5": "5️⃣",
+    "6": "6️⃣",
+    "7": "7️⃣",
+    "8": "8️⃣",
+    "9": "9️⃣",
+}
+ARROW_UP = "🟢⬆️"
+ARROW_DOWN = "🔻"
 
 
 def now_brt() -> datetime:
@@ -51,8 +54,57 @@ def now_brt() -> datetime:
 
 
 def fmt_brl(value: float, symbol: str = "R$") -> str:
-    formatted = f"{float(value):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    formatted = fmt_num_br(value)
     return f"{symbol} {formatted}"
+
+
+def fmt_num_br(value: float) -> str:
+    return f"{float(value):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def fmt_blue_brl_number(value: float) -> str:
+    raw = fmt_num_br(value)
+    out: List[str] = []
+    for ch in raw:
+        if ch in BLUE_DIGITS:
+            out.append(BLUE_DIGITS[ch])
+        else:
+            out.append(f"<b>{ch}</b>")
+    return "".join(out)
+
+
+def fmt_delta_paren(delta: float) -> str:
+    rounded = round(float(delta), 2)
+    if rounded < 0:
+        return f"(-{fmt_num_br(abs(rounded))})"
+    return f"(+{fmt_num_br(rounded)})"
+
+
+def fmt_trend_arrow(curr_val: float, prev_val: Optional[float], decimals: int = 2) -> str:
+    if prev_val is None:
+        return ""
+    c = round(float(curr_val), decimals)
+    p = round(float(prev_val), decimals)
+    if c > p:
+        return f" {ARROW_UP}"
+    if c < p:
+        return f" {ARROW_DOWN}"
+    return ""
+
+
+def compute_scan_times_brt(now_dt: datetime) -> Tuple[str, str]:
+    """
+    Retorna (horario_atual_HH:MM, proxima_varredura_HH:MM) alinhado na grade de 5 min.
+    """
+    base_min = (now_dt.minute // 5) * 5
+    aligned = now_dt.replace(minute=base_min, second=0, microsecond=0)
+    if (now_dt - aligned).total_seconds() >= 240:
+        aligned += timedelta(minutes=5)
+    next_scan = aligned + timedelta(minutes=5)
+    curr_hm = now_dt.strftime("%H:%M")
+    if abs((now_dt - aligned).total_seconds()) <= 90:
+        curr_hm = aligned.strftime("%H:%M")
+    return curr_hm, next_scan.strftime("%H:%M")
 
 
 def fmt_int(value: int) -> str:
@@ -324,63 +376,142 @@ def fetch_normal_pool(page: Page, exclude_ids: set) -> List[Dict[str, Any]]:
     return pool
 
 
-def pick_random_normals(pool: List[Dict[str, Any]], needed: int, label: str) -> List[Dict[str, Any]]:
-    if needed <= 0 or not pool:
+def _select_diversified(
+    candidates: List[Dict[str, Any]],
+    needed: int,
+    prefer_exclude_ids: set,
+    rng: random.SystemRandom,
+) -> List[Dict[str, Any]]:
+    if needed <= 0 or not candidates:
         return []
 
+    non_cross = [a for a in candidates if a.get("id") not in prefer_exclude_ids]
+    cross = [a for a in candidates if a.get("id") in prefer_exclude_ids]
+    rng.shuffle(non_cross)
+    rng.shuffle(cross)
+
+    picked: List[Dict[str, Any]] = []
+    for bucket in (non_cross, cross):
+        if len(picked) >= needed:
+            break
+        used_domains = {a.get("domain", "") for a in picked if a.get("domain")}
+        leftovers: List[Dict[str, Any]] = []
+        for art in bucket:
+            if len(picked) >= needed:
+                break
+            dom = art.get("domain", "")
+            if dom and dom not in used_domains:
+                picked.append(art)
+                used_domains.add(dom)
+            else:
+                leftovers.append(art)
+        rng.shuffle(leftovers)
+        for art in leftovers:
+            if len(picked) >= needed:
+                break
+            picked.append(art)
+
+    return picked
+
+
+def pick_smart_articles(
+    premium_pool: List[Dict[str, Any]],
+    normal_pool: List[Dict[str, Any]],
+    total_needed: int,
+    label: str,
+    cross_account_used_ids: set,
+) -> Tuple[List[Dict[str, Any]], int, int]:
+    """
+    Garante links diferentes a cada busca:
+    1. Bloqueia repeticao do lote imediatamente anterior (last_batch_ids).
+    2. Prioriza links 100% ineditos (ainda nao vistos em seen_ids) assim que saem.
+    3. Como links novos demoram a sair, completa o restante de forma totalmente
+       aleatoria entre todo o pool de 8 paginas (ja pegando o novo link/utm_source
+       recem-gerado pelo painel), evitando tambem repetir os da outra conta na mesma rodada.
+    """
     history_path = STATE_DIR / f"history_{label}.json"
-    history_data = load_json(history_path, {"recent_normal_ids": []})
-    recent_ids = set(history_data.get("recent_normal_ids") or [])
+    history_data = load_json(history_path, {})
+
+    legacy_recent = history_data.get("recent_normal_ids") or []
+    seen_ids_list: List[int] = list(history_data.get("seen_ids") or legacy_recent)
+    last_batch_ids = set(history_data.get("last_batch_ids") or legacy_recent[:total_needed])
+    seen_ids = set(seen_ids_list)
 
     rng = random.SystemRandom()
 
-    fresh_candidates = [a for a in pool if a.get("id") not in recent_ids]
-    older_candidates = [a for a in pool if a.get("id") in recent_ids]
+    # 1. Selecao de Premium (se houver)
+    selected_premium: List[Dict[str, Any]] = []
+    if premium_pool:
+        prem_fresh = [a for a in premium_pool if a.get("id") not in last_batch_ids and a.get("id") not in seen_ids]
+        prem_rot = [a for a in premium_pool if a.get("id") not in last_batch_ids and a.get("id") in seen_ids]
+        prem_last_resort = [a for a in premium_pool if a.get("id") in last_batch_ids]
+        for group in (prem_fresh, prem_rot, prem_last_resort):
+            if len(selected_premium) >= total_needed:
+                break
+            selected_premium.extend(
+                _select_diversified(
+                    candidates=group,
+                    needed=total_needed - len(selected_premium),
+                    prefer_exclude_ids=cross_account_used_ids,
+                    rng=rng,
+                )
+            )
 
-    rng.shuffle(fresh_candidates)
-    rng.shuffle(older_candidates)
+    # 2. Selecao de Normais
+    needed_normal = total_needed - len(selected_premium)
+    selected_normal: List[Dict[str, Any]] = []
+    if needed_normal > 0 and normal_pool:
+        # Ineditas nunca pegas por esta conta
+        brand_new = [
+            a for a in normal_pool
+            if a.get("id") not in seen_ids and a.get("id") not in last_batch_ids
+        ]
+        # Ja pegas no passado, mas fora da ultima busca -> sorteio 100% aleatorio em todo o pool
+        recycled_random = [
+            a for a in normal_pool
+            if a.get("id") in seen_ids and a.get("id") not in last_batch_ids
+        ]
+        # Ultimo recurso apenas se o site inteiro tiver menos de 10 artigos
+        fallback_prev = [a for a in normal_pool if a.get("id") in last_batch_ids]
 
-    chosen: List[Dict[str, Any]] = []
+        for group in (brand_new, recycled_random, fallback_prev):
+            if len(selected_normal) >= needed_normal:
+                break
+            selected_normal.extend(
+                _select_diversified(
+                    candidates=group,
+                    needed=needed_normal - len(selected_normal),
+                    prefer_exclude_ids=cross_account_used_ids,
+                    rng=rng,
+                )
+            )
 
-    used_domains = set()
-    remaining_fresh = []
-    for art in fresh_candidates:
-        if len(chosen) >= needed:
-            break
-        dom = art.get("domain", "")
-        if dom not in used_domains:
-            chosen.append(art)
-            used_domains.add(dom)
-        else:
-            remaining_fresh.append(art)
+    final_articles = selected_premium + selected_normal
+    rng.shuffle(final_articles)
 
-    for art in remaining_fresh:
-        if len(chosen) >= needed:
-            break
-        chosen.append(art)
+    chosen_ids = [int(a["id"]) for a in final_articles if a.get("id")]
+    chosen_set = set(chosen_ids)
+    updated_seen = chosen_ids + [int(i) for i in seen_ids_list if int(i) not in chosen_set]
 
-    for art in older_candidates:
-        if len(chosen) >= needed:
-            break
-        chosen.append(art)
-
-    rng.shuffle(chosen)
-
-    updated_recent = [a["id"] for a in chosen] + [
-        i for i in (history_data.get("recent_normal_ids") or []) if i not in {a["id"] for a in chosen}
-    ]
     save_json(
         history_path,
         {
             "updated_at_brt": now_brt().strftime("%Y-%m-%d %H:%M:%S"),
-            "recent_normal_ids": updated_recent[:HISTORY_MAX_IDS],
+            "last_batch_ids": chosen_ids,
+            "seen_ids": updated_seen[:SEEN_HISTORY_MAX_IDS],
+            "recent_normal_ids": updated_seen[:45],
         },
     )
-    return chosen
+    return final_articles, len(selected_premium), len(selected_normal)
 
 
 def collect_for_account(
-    browser: Browser, label: str, email: str, password: str, collect_links: bool = True
+    browser: Browser,
+    label: str,
+    email: str,
+    password: str,
+    collect_links: bool = True,
+    cross_account_used_ids: Optional[set] = None,
 ) -> Dict[str, Any]:
     context = browser.new_context(
         locale="pt-BR",
@@ -414,24 +545,36 @@ def collect_for_account(
                 "yesterday_stats": yesterday_stats,
             }
 
-        # Vai para aba Compartilhar coletar os 10 links da hora
+        # Vai para aba Compartilhar coletar os 10 links da hora (sempre gera novo utm_source)
         page.goto(SHARE_URL, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(1200)
 
+        cross_used = cross_account_used_ids if cross_account_used_ids is not None else set()
         premium_total, premium_articles = fetch_premium_articles(page)
-        selected_premium = premium_articles[:TOTAL_LINKS]
-        premium_ids = {a["id"] for a in selected_premium}
+        all_premium_ids = {a["id"] for a in premium_articles if a.get("id")}
 
-        needed_normal = TOTAL_LINKS - len(selected_premium)
-        normal_pool = fetch_normal_pool(page, exclude_ids=premium_ids) if needed_normal > 0 else []
-        selected_normal = pick_random_normals(normal_pool, needed=needed_normal, label=label)
+        normal_pool = (
+            fetch_normal_pool(page, exclude_ids=all_premium_ids)
+            if len(premium_articles) < TOTAL_LINKS * 2
+            else []
+        )
+        final_articles, prem_picked, norm_picked = pick_smart_articles(
+            premium_pool=premium_articles,
+            normal_pool=normal_pool,
+            total_needed=TOTAL_LINKS,
+            label=label,
+            cross_account_used_ids=cross_used,
+        )
+        for art in final_articles:
+            if art.get("id"):
+                cross_used.add(art["id"])
 
-        final_articles = selected_premium + selected_normal
         xsrf_token = get_xsrf_token(context)
 
+        # Registra todos os 10 links (mesmo os ja divulgados antes) para ativar o novo link/utm_source
         registered_count = 0
         for art in final_articles:
-            if not art.get("shared") and xsrf_token:
+            if xsrf_token and art.get("id"):
                 if api_register_share(page, int(art["id"]), xsrf_token):
                     registered_count += 1
 
@@ -440,8 +583,8 @@ def collect_for_account(
         output_file.write_text("\n\n".join(final_links), encoding="utf-8")
 
         print(
-            f"[{label}] Coleta concluida: {len(selected_premium)} Premium + "
-            f"{len(selected_normal)} Normais aleatorias (Pool: {len(normal_pool)}) -> {output_file.name} "
+            f"[{label}] Coleta concluida: {prem_picked} Premium + "
+            f"{norm_picked} Normais aleatorias (Pool: {len(normal_pool)}) -> {output_file.name} "
             f"(Registradas no painel: {registered_count})"
         )
 
@@ -452,9 +595,9 @@ def collect_for_account(
             "links_collected": True,
             "output_file": output_file,
             "premium_count": premium_total,
-            "premium_picked": len(selected_premium),
-            "normal_picked": len(selected_normal),
-            "premium_titles": [a.get("title", "")[:80] for a in selected_premium],
+            "premium_picked": prem_picked,
+            "normal_picked": norm_picked,
+            "premium_titles": [a.get("title", "")[:80] for a in final_articles if a.get("id") in all_premium_ids],
             "links_count": len(final_links),
             "today_stats": today_stats,
             "yesterday_stats": yesterday_stats,
@@ -480,11 +623,19 @@ def resolve_collect_links(
 ) -> Tuple[bool, str]:
     mode = (requested_mode or "auto").strip().lower()
     current_hour_key = now_dt.strftime("%Y-%m-%d %H")
+    current_date_key = now_dt.strftime("%Y-%m-%d")
 
     if mode in ("completo", "full", "links"):
         return True, f"modo forçado ({mode})"
     if mode in ("saldo", "balance", "stats"):
         return False, f"modo forçado ({mode})"
+
+    if int(tg_state.get("layout_version") or 0) != TELEGRAM_LAYOUT_VERSION:
+        return True, f"migração para layout v{TELEGRAM_LAYOUT_VERSION} compacto"
+
+    links_date = str(tg_state.get("links_date") or "").strip()
+    if links_date != current_date_key:
+        return True, f"novo dia detectado ({links_date or 'nenhum'} -> {current_date_key})"
 
     last_hour_key = str(tg_state.get("last_links_hour_brt") or "").strip()
     if not last_hour_key:
@@ -869,6 +1020,18 @@ def telegram_unpin_message(bot_token: str, chat_id: str, message_id: int) -> boo
     return True
 
 
+def telegram_delete_message(bot_token: str, chat_id: str, message_id: int) -> bool:
+    res = telegram_api_json(
+        bot_token,
+        "deleteMessage",
+        {
+            "chat_id": chat_id,
+            "message_id": int(message_id),
+        },
+    )
+    return bool(res.get("ok"))
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # CONSTRUÇÃO DO PLACAR AO VIVO (FIXADO) & RELATÓRIO FINAL DA MEIA-NOITE
 # ══════════════════════════════════════════════════════════════════════════════
@@ -952,8 +1115,11 @@ def build_report_html(
     event_label: str,
     is_final: bool,
     updated_time_brt: str,
+    next_scan_time_brt: str = "",
+    prev_snapshot_accounts: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
     date_br = fmt_date_br(report_date)
+    date_dm = date_br[:5]
     symbol = str((accounts_stats[0].get("currency_symbol") if accounts_stats else "R$") or "R$")
 
     total_rev = round(sum(float(a.get("revenue_brl") or 0.0) for a in accounts_stats), 2)
@@ -962,66 +1128,86 @@ def build_report_html(
     total_online = sum(int(a.get("online") or 0) for a in accounts_stats)
     total_month = round(sum(float(a.get("month_brl") or 0.0) for a in accounts_stats), 2)
     total_balance = round(sum(float(a.get("balance_brl") or 0.0) for a in accounts_stats), 2)
+    curr_total_pct = (total_paid / total_visitors * 100.0) if total_visitors > 0 else 0.0
 
+    prev_by_label: Dict[str, Dict[str, Any]] = {}
+    prev_total_rev: Optional[float] = None
+    prev_total_pct: Optional[float] = None
+    if prev_snapshot_accounts:
+        prev_by_label = {str(a.get("label")): a for a in prev_snapshot_accounts if isinstance(a, dict)}
+        prev_total_rev = round(sum(float(a.get("revenue_brl") or 0.0) for a in prev_snapshot_accounts), 2)
+        p_paid = sum(int(a.get("paid_clicks") or 0) for a in prev_snapshot_accounts)
+        p_vis = sum(int(a.get("visitors") or 0) for a in prev_snapshot_accounts)
+        prev_total_pct = (p_paid / p_vis * 100.0) if p_vis > 0 else 0.0
+
+    big_total_str = fmt_blue_brl_number(total_rev)
     lines: List[str] = []
 
     if is_final:
         lines.extend(
             [
-                f"🏁 <b>FECHAMENTO DO DIA — {date_br}</b>",
-                "",
-                "<blockquote>"
-                "🏆 <b>TOTAL FECHADO (00:00–23:59)</b>\n"
-                f"💵 <b><code>{fmt_brl(total_rev, symbol)}</code></b>\n\n"
-                f"🎯 <b>{fmt_pct(total_paid, total_visitors)}</b> aceitos "
-                f"<i>({fmt_int(total_paid)} / {fmt_int(total_visitors)})</i>\n"
-                f"🏦 Disponível: <code>{fmt_brl(total_balance, symbol)}</code>   •   "
-                f"📅 Mês: <code>{fmt_brl(total_month, symbol)}</code>"
-                "</blockquote>",
+                f"🏁 <b>FECHAMENTO • {date_dm}</b>",
+                SEPARATOR_LINE,
+                "🏆 <b>TOTAL FECHADO</b>",
+                f"🔥 <b>{html.escape(symbol)}</b> {big_total_str}",
+                SEPARATOR_LINE,
+                f"🎯 <b>{fmt_pct(total_paid, total_visitors)}</b> aceitos ({fmt_int(total_paid)}/{fmt_int(total_visitors)})",
+                f"🏦 Disponível: <b>{fmt_brl(total_balance, symbol)}</b>  •  📅 Mês: <b>{fmt_brl(total_month, symbol)}</b>",
+                SEPARATOR_LINE,
                 "",
             ]
         )
     else:
+        rev_delta = (total_rev - prev_total_rev) if prev_total_rev is not None else total_rev
+        delta_str = fmt_delta_paren(rev_delta)
+        total_pct_arrow = fmt_trend_arrow(curr_total_pct, prev_total_pct, decimals=2)
+
         lines.extend(
             [
-                f"💰 <b>SALDO AO VIVO</b>   •   <code>{updated_time_brt} BRT</code>",
-                "",
-                "<blockquote>"
-                "💵 <b>TOTAL HOJE</b>\n"
-                f"🔥 <b><code>{fmt_brl(total_rev, symbol)}</code></b>\n\n"
-                f"🟢 <b>{fmt_int(total_online)}</b> ao vivo   •   "
-                f"🎯 <b>{fmt_pct(total_paid, total_visitors)}</b> aceitos\n"
-                f"🏦 Disponível: <code>{fmt_brl(total_balance, symbol)}</code>   •   "
-                f"📅 Mês: <code>{fmt_brl(total_month, symbol)}</code>"
-                "</blockquote>",
+                f"💰 <b>AO VIVO • {updated_time_brt} • {date_dm}</b>",
+                SEPARATOR_LINE,
+                "💵 <b>TOTAL HOJE</b>",
+                f"🔥 <b>{html.escape(symbol)}</b> {big_total_str}  <b>{delta_str}</b>",
+                SEPARATOR_LINE,
+                f"🟢 <b>{fmt_int(total_online)}</b> ao vivo  •  🎯 <b>{fmt_pct(total_paid, total_visitors)}</b> aceitos{total_pct_arrow}",
+                f"🏦 Disponível: <b>{fmt_brl(total_balance, symbol)}</b>  •  📅 Mês: <b>{fmt_brl(total_month, symbol)}</b>",
+                SEPARATOR_LINE,
                 "",
             ]
         )
 
     for idx, acc in enumerate(accounts_stats):
         icon = ACCOUNT_ICONS[idx % len(ACCOUNT_ICONS)]
-        label_esc = html.escape(str(acc.get("label") or f"conta{idx+1}"))
+        raw_label = str(acc.get("label") or f"conta{idx+1}")
+        label_esc = html.escape(raw_label)
         acc_sym = str(acc.get("currency_symbol") or symbol)
-        rev_str = fmt_brl(float(acc.get("revenue_brl") or 0.0), acc_sym)
+        curr_acc_rev = float(acc.get("revenue_brl") or 0.0)
+        rev_str = fmt_brl(curr_acc_rev, acc_sym)
         paid = int(acc.get("paid_clicks") or 0)
         visitors = int(acc.get("visitors") or 0)
         online = int(acc.get("online") or 0)
         acc_pct_str = fmt_pct(paid, visitors)
 
-        lines.append(f"{icon} <b>{label_esc}</b>  —  <b><code>{rev_str}</code></b>")
-        if is_final:
-            lines.append(f"<i>🎯 {acc_pct_str}  •  {fmt_int(paid)} pagos / {fmt_int(visitors)} visitas</i>")
-        else:
-            lines.append(
-                f"<i>🟢 {fmt_int(online)} ao vivo  •  🎯 {acc_pct_str} ({fmt_int(paid)}/{fmt_int(visitors)})</i>"
-            )
-        lines.append("")
+        acc_arrow = ""
+        if not is_final and raw_label in prev_by_label:
+            prev_acc_rev = float(prev_by_label[raw_label].get("revenue_brl") or 0.0)
+            acc_arrow = fmt_trend_arrow(curr_acc_rev, prev_acc_rev, decimals=2)
 
-    event_esc = html.escape(event_label)
+        lines.append(f"{icon} <b>{label_esc}</b>  —  <b>{rev_str}</b>{acc_arrow}")
+        if is_final:
+            lines.append(f"🎯 {acc_pct_str} ({fmt_int(paid)}/{fmt_int(visitors)})")
+        else:
+            lines.append(f"🟢 {fmt_int(online)} ao vivo  •  🎯 {acc_pct_str} ({fmt_int(paid)}/{fmt_int(visitors)})")
+        lines.append(SEPARATOR_LINE)
+
+    lines.append("")
     if is_final:
-        lines.append(f"✅ <i>Dia {date_br} encerrado e desafixado • Novo placar iniciado 👇</i>")
+        lines.append(f"✅ <i>Dia {date_dm} encerrado</i>")
     else:
-        lines.append(f"📡 <i>{date_br[:5]} • Saldo 5/5m • Links 1/1h • {event_esc}</i>")
+        footer = f"📡 - <b>PROXIMA VARREDURA {next_scan_time_brt}</b>"
+        if "ATIVO" in event_label.upper() and "DESATIV" not in event_label.upper():
+            footer += f"  •  {html.escape(event_label)}"
+        lines.append(footer)
 
     return "\n".join(lines)
 
@@ -1058,36 +1244,38 @@ def sync_telegram_dashboard_and_links(
     tg_state = load_json(
         TELEGRAM_STATE_PATH,
         {
+            "layout_version": 0,
             "daily_report": None,
+            "links_date": None,
             "links_messages": {},
             "last_links_hour_brt": None,
         },
     )
 
+    now_dt = now_brt()
+    today_accounts = [r["today_stats"] for r in results]
+    current_date = str(
+        (today_accounts[0].get("date") if today_accounts else None) or now_dt.strftime("%Y-%m-%d")
+    )
+
     if collect_links:
         tg_state["last_links_hour_brt"] = run_hour_key
-        tg_state["last_links_updated_at_brt"] = now_brt().strftime("%Y-%m-%d %H:%M:%S")
+        tg_state["last_links_updated_at_brt"] = now_dt.strftime("%Y-%m-%d %H:%M:%S")
         save_json(TELEGRAM_STATE_PATH, tg_state)
 
     if not bot_token or not chat_id:
         print("[Telegram] TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID nao configurados — pulando envio Telegram.")
         return
 
-    now_dt = now_brt()
-    time_hm = now_dt.strftime("%H:%M")
-    ts_short = now_dt.strftime("%d/%m às %H:%M")
+    time_hm, next_scan_hm = compute_scan_times_brt(now_dt)
+    date_dm = fmt_date_br(current_date)[:5]
 
-    today_accounts = [r["today_stats"] for r in results]
-    current_date = str(
-        (today_accounts[0].get("date") if today_accounts else None) or now_dt.strftime("%Y-%m-%d")
-    )
-
-    # ── 1. VIRADA DA MEIA-NOITE: FECHA E DESAFIXA O DIA ANTERIOR SEM PERDA DE DADOS ──
     daily_report = tg_state.get("daily_report") or {}
     prev_date = daily_report.get("date")
     prev_msg_id = daily_report.get("message_id")
     prev_finalized = bool(daily_report.get("finalized"))
 
+    # ── 1. VIRADA DA MEIA-NOITE: FECHA O DIA ANTERIOR IN-PLACE E INICIA NOVO BLOCO DO DIA ──
     if prev_date and prev_date != current_date and not prev_finalized:
         print(f"[Telegram] Virada detectada ({prev_date} -> {current_date})! Consolidando Relatorio Final...")
         closed_accounts = reconcile_closed_day_stats(
@@ -1114,21 +1302,133 @@ def sync_telegram_dashboard_and_links(
 
         archive_daily_report(date_str=prev_date, closed_accounts=closed_accounts, message_id=final_msg_id)
         print(f"[Telegram] Relatorio Final de {prev_date} editado na msg {final_msg_id} e desafixado!")
-        daily_report = {}
 
-    # ── 2. PLACAR AO VIVO DO DIA ATUAL (SEMPRE EDITANDO A MESMA MENSAGEM E MANTENDO FIXADO) ──
-    live_html = build_report_html(
-        report_date=current_date,
-        accounts_stats=today_accounts,
-        event_label=event_label,
-        is_final=False,
-        updated_time_brt=time_hm,
+        # Novo dia pos-meia-noite: preserva as msgs antigas do dia anterior no historico do chat
+        # e zera os IDs atuais para enviar o novo bloco do dia (Links compactos -> Tabela por ultimo)
+        daily_report = {}
+        tg_state["daily_report"] = None
+        tg_state["links_messages"] = {}
+        tg_state["links_date"] = None
+        save_json(TELEGRAM_STATE_PATH, tg_state)
+
+    # ── 1b. MIGRAÇÃO ÚNICA DE LAYOUT V2 NO MESMO DIA (LIMPA POLUIÇÃO ANTIGA E REORDENA) ──
+    preserved_snapshot: Optional[List[Dict[str, Any]]] = (
+        daily_report.get("last_snapshot") if daily_report.get("date") == current_date else None
+    )
+    if int(tg_state.get("layout_version") or 0) != TELEGRAM_LAYOUT_VERSION:
+        print(f"[Telegram] Migrando chat para layout compacto v{TELEGRAM_LAYOUT_VERSION} (Tabela sempre por ultimo)...")
+        old_links_msgs = tg_state.get("links_messages") or {}
+        for old_info in old_links_msgs.values():
+            if isinstance(old_info, dict):
+                for key in ("doc_message_id", "text_message_id"):
+                    mid = old_info.get(key)
+                    if mid:
+                        telegram_delete_message(bot_token=bot_token, chat_id=chat_id, message_id=int(mid))
+        if daily_report.get("date") == current_date and daily_report.get("message_id"):
+            telegram_delete_message(
+                bot_token=bot_token,
+                chat_id=chat_id,
+                message_id=int(daily_report["message_id"]),
+            )
+        daily_report = {}
+        tg_state["links_messages"] = {}
+        tg_state["links_date"] = None
+        tg_state["layout_version"] = TELEGRAM_LAYOUT_VERSION
+        save_json(TELEGRAM_STATE_PATH, tg_state)
+
+    # ── 2. LINKS COMPACTOS POR CONTA PRIMEIRO (SEMPRE EDITADOS IN-PLACE DURANTE O DIA) ──
+    if tg_state.get("links_date") != current_date and collect_links:
+        # Primeiro envio de links do novo dia -> novas mensagens acima da Tabela Atual
+        tg_state["links_messages"] = {}
+        tg_state["links_date"] = current_date
+
+    links_messages: Dict[str, Any] = tg_state.setdefault("links_messages", {})
+
+    if collect_links:
+        for idx, res in enumerate(results):
+            label = res["label"]
+            file_path: Path = res["output_file"]
+            raw_links_lines = [ln.strip() for ln in file_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            compact_links_str = "\n".join(raw_links_lines)
+            icon = ACCOUNT_ICONS[idx % len(ACCOUNT_ICONS)]
+            label_esc = html.escape(label)
+
+            acc_msg_state = links_messages.get(label) or {}
+            existing_doc_id = acc_msg_state.get("doc_message_id")
+            existing_text_id = acc_msg_state.get("text_message_id")
+
+            prem_tag = f" • 💎 {res['premium_picked']}" if int(res.get("premium_picked") or 0) > 0 else ""
+            caption = f"{icon} <b>{label_esc}</b> • 📄 <code>{time_hm} • {date_dm}</code>{prem_tag}"
+
+            doc_msg_id, doc_created = telegram_edit_or_send_document(
+                bot_token=bot_token,
+                chat_id=chat_id,
+                file_path=file_path,
+                caption=caption,
+                existing_message_id=int(existing_doc_id) if existing_doc_id else None,
+                topic_id=topic_id,
+            )
+
+            copy_html = (
+                f"{icon} <b>{label_esc}</b> • 📋 <i>{len(raw_links_lines)} links ({time_hm}) — toque p/ expandir e copiar</i>\n"
+                f"<blockquote expandable><code>{html.escape(compact_links_str)}</code></blockquote>"
+            )
+            text_msg_id, txt_created = telegram_edit_or_send_text(
+                bot_token=bot_token,
+                chat_id=chat_id,
+                html_text=copy_html,
+                existing_message_id=int(existing_text_id) if existing_text_id else None,
+                topic_id=topic_id,
+            )
+
+            links_messages[label] = {
+                "doc_message_id": doc_msg_id,
+                "text_message_id": text_msg_id,
+                "updated_at_brt": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            tg_state["links_date"] = current_date
+            save_json(TELEGRAM_STATE_PATH, tg_state)
+            print(
+                f"[Telegram] Links [{label}]: doc={doc_msg_id} ({'novo' if doc_created else 'editado'}), "
+                f"lista_recolhida={text_msg_id} ({'novo' if txt_created else 'editado'})"
+            )
+    else:
+        print("[Telegram] Modo SALDO (5/5m): mensagens de links mantidas intactas (editadas de 1 em 1h).")
+
+    # ── 3. TABELA ATUAL SEMPRE COMO ÚLTIMA MENSAGEM DO CHAT (EDITADA IN-PLACE DE 5 EM 5 MIN) ──
+    max_link_msg_id = max(
+        (
+            int(v.get(k) or 0)
+            for v in links_messages.values()
+            if isinstance(v, dict)
+            for k in ("doc_message_id", "text_message_id")
+        ),
+        default=0,
     )
 
     existing_live_id = (
         int(daily_report["message_id"])
         if daily_report.get("date") == current_date and daily_report.get("message_id")
         else None
+    )
+
+    # Garantia absoluta de que a Tabela Atual nunca fique no meio dos links
+    if existing_live_id and max_link_msg_id > existing_live_id:
+        print(
+            f"[Telegram] Reposicionando Tabela Atual ({existing_live_id} < {max_link_msg_id}) "
+            "para o final do chat..."
+        )
+        telegram_delete_message(bot_token=bot_token, chat_id=chat_id, message_id=existing_live_id)
+        existing_live_id = None
+
+    live_html = build_report_html(
+        report_date=current_date,
+        accounts_stats=today_accounts,
+        event_label=event_label,
+        is_final=False,
+        updated_time_brt=time_hm,
+        next_scan_time_brt=next_scan_hm,
+        prev_snapshot_accounts=preserved_snapshot,
     )
 
     live_msg_id, created_new_report = telegram_edit_or_send_text(
@@ -1143,6 +1443,7 @@ def sync_telegram_dashboard_and_links(
     if created_new_report or not pinned_ok:
         pinned_ok = telegram_pin_message(bot_token=bot_token, chat_id=chat_id, message_id=live_msg_id)
 
+    tg_state["layout_version"] = TELEGRAM_LAYOUT_VERSION
     tg_state["daily_report"] = {
         "date": current_date,
         "message_id": live_msg_id,
@@ -1153,76 +1454,9 @@ def sync_telegram_dashboard_and_links(
     }
     save_json(TELEGRAM_STATE_PATH, tg_state)
     print(
-        f"[Telegram] Placar Ao Vivo ({current_date}) {'CRIADO e FIXADO' if created_new_report else 'EDITADO in-place'} "
+        f"[Telegram] Placar Ao Vivo ({current_date}) {'CRIADO NO RODAPÉ e FIXADO' if created_new_report else 'EDITADO in-place'} "
         f"(msg_id={live_msg_id})!"
     )
-
-    if not collect_links:
-        print("[Telegram] Modo SALDO (5 em 5 min): mensagens de links mantidas intactas (atualizam de 1 em 1h).")
-        return
-
-    # ── 3. LINKS POR CONTA (1 EM 1 HORA — NÃO FIXAR, SEMPRE EDITAR IN-PLACE) ──
-    links_messages: Dict[str, Any] = tg_state.setdefault("links_messages", {})
-
-    for idx, res in enumerate(results):
-        label = res["label"]
-        file_path: Path = res["output_file"]
-        raw_links = file_path.read_text(encoding="utf-8").strip()
-        badge = ACCOUNT_BADGES[idx % len(ACCOUNT_BADGES)]
-        label_esc = html.escape(label)
-        email_esc = html.escape(res["email"])
-        event_esc = html.escape(event_label)
-
-        acc_stats = res["today_stats"]
-        acc_sym = str(acc_stats.get("currency_symbol") or "R$")
-        rev_str = fmt_brl(float(acc_stats.get("revenue_brl") or 0.0), acc_sym)
-        acc_pct = fmt_pct(int(acc_stats.get("paid_clicks") or 0), int(acc_stats.get("visitors") or 0))
-
-        acc_msg_state = links_messages.get(label) or {}
-        existing_doc_id = acc_msg_state.get("doc_message_id")
-        existing_text_id = acc_msg_state.get("text_message_id")
-
-        caption = (
-            f"<b>{badge} — {label_esc}</b> (<code>{email_esc}</code>)\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"💰 <b>Hoje:</b> <code>{rev_str}</code>   |   🎯 <b>Aceitos:</b> <code>{acc_pct}</code>\n"
-            f"💎 <b>Premium:</b> {res['premium_picked']}   |   🎲 <b>Normais:</b> {res['normal_picked']}\n"
-            f"📡 <b>Radar:</b> {event_esc}\n"
-            f"🕒 <b>Atualizado:</b> {ts_short} BRT"
-        )
-        doc_msg_id, doc_created = telegram_edit_or_send_document(
-            bot_token=bot_token,
-            chat_id=chat_id,
-            file_path=file_path,
-            caption=caption,
-            existing_message_id=int(existing_doc_id) if existing_doc_id else None,
-            topic_id=topic_id,
-        )
-
-        copy_html = (
-            f"<b>{badge} ({label_esc})</b> • 🔄 <code>{ts_short} BRT</code>\n"
-            f"👇 <i>Clique no ícone do quadro para copiar os 10 links:</i>\n"
-            f"<pre>{html.escape(raw_links)}</pre>"
-        )
-        text_msg_id, txt_created = telegram_edit_or_send_text(
-            bot_token=bot_token,
-            chat_id=chat_id,
-            html_text=copy_html,
-            existing_message_id=int(existing_text_id) if existing_text_id else None,
-            topic_id=topic_id,
-            reply_to_message_id=doc_msg_id,
-        )
-
-        links_messages[label] = {
-            "doc_message_id": doc_msg_id,
-            "text_message_id": text_msg_id,
-            "updated_at_brt": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
-        }
-        save_json(TELEGRAM_STATE_PATH, tg_state)
-        print(
-            f"[Telegram] Links [{label}]: doc={doc_msg_id} ({'novo' if doc_created else 'editado'}), "
-            f"bloco={text_msg_id} ({'novo' if txt_created else 'editado'})"
-        )
 
 
 def main() -> int:
@@ -1285,6 +1519,7 @@ def main() -> int:
             ],
         )
         try:
+            cross_account_used_ids: set = set()
             for acc in accounts:
                 res = collect_for_account(
                     browser=browser,
@@ -1292,6 +1527,7 @@ def main() -> int:
                     email=acc["email"],
                     password=acc["password"],
                     collect_links=collect_links,
+                    cross_account_used_ids=cross_account_used_ids,
                 )
                 results.append(res)
         finally:
